@@ -78,4 +78,4 @@ openidea-plugin link
 
 本地链接、自行分发和自建静态插件市场不需要注册 OpenIDEA 账号。发布者使用 `openidea-plugin keygen` 生成 Ed25519 签名密钥，再用 `openidea-plugin pack` 签名打包。
 
-进入 OpenIDEA 默认插件市场需要 GitHub 账号和公开源码仓库，并向 [`l0ng-ai/openidea-plugins`](https://github.com/l0ng-ai/openidea-plugins) 提交发布者和版本信息 PR。正式发布前，把 `plugin.toml` 的 `local.config-sync` 改成自己拥有的 `<发布者ID>.config-sync`。
+进入 OpenIDEA 默认插件市场需要 GitHub 账号和公开源码仓库，并向 [`l0ng-ai/openidea-plugins`](https://github.com/l0ng-ai/openidea-plugins) 提交发布者和版本信息 PR。本插件的正式发布者 ID 为 `jericho-yu`，插件 ID 为 `jericho-yu.config-sync`。

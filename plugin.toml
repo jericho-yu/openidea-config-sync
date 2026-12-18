@@ -1,4 +1,4 @@
-id = "local.config-sync"
+id = "jericho-yu.config-sync"
 name = "配置同步"
 version = "0.1.0"
 description = "把 OpenIDEA 的用户设置上传到你自己的云端，并下载回这台电脑。"
