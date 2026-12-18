@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "endpoint": {
+      "type": "string",
+      "title": "云端地址",
+      "description": "存放一份设置快照的 HTTPS 地址。上传用 POST，下载用 GET。",
+      "default": ""
+    },
+    "includeProject": {
+      "type": "boolean",
+      "title": "包含项目设置",
+      "description": "同时同步当前项目的 .openidea/settings.toml。",
+      "default": true
+    },
+    "autoBackup": {
+      "type": "boolean",
+      "title": "自动备份",
+      "description": "OpenIDEA 运行时按设定频率上传有变化的设置；云端冲突时停止，不会自动覆盖。",
+      "default": false
+    },
+    "autoBackupIntervalMinutes": {
+      "type": "integer",
+      "title": "自动备份频率（分钟）",
+      "description": "两次自动备份之间的间隔，最短 1 分钟，最长 1440 分钟。",
+      "default": 60,
+      "minimum": 1,
+      "maximum": 1440
+    }
+  }
+}

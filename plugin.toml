@@ -1,0 +1,57 @@
+id = "local.config-sync"
+name = "配置同步"
+version = "0.1.0"
+description = "把 OpenIDEA 的用户设置上传到你自己的云端，并下载回这台电脑。"
+license = "MIT"
+categories = ["tools"]
+engines.openidea = "^1.19"
+wasm = "dist/plugin.wasm"
+activation = ["on-schedule:60"]
+
+[capabilities]
+required = ["storage", "secrets"]
+optional = [
+  "project.read",
+  "project.write",
+  "net:setting:endpoint",
+  "fs.read:~/Library/Application Support/ai.l0ng.openidea/settings.toml",
+  "fs.write:~/Library/Application Support/ai.l0ng.openidea/settings.toml",
+  "fs.read:~/.config/ai.l0ng.openidea/settings.toml",
+  "fs.write:~/.config/ai.l0ng.openidea/settings.toml",
+  "fs.read:~/AppData/Roaming/ai.l0ng.openidea/settings.toml",
+  "fs.write:~/AppData/Roaming/ai.l0ng.openidea/settings.toml",
+]
+
+[capabilities.reasons]
+"project.read" = "读取当前项目的 .openidea/settings.toml，以便同步项目级设置。"
+"project.write" = "把下载到的项目设置写回 .openidea/settings.toml。"
+"net:setting:endpoint" = "向你填写的云端地址上传设置快照，并在下载时拉取。"
+"fs.read:~/Library/Application Support/ai.l0ng.openidea/settings.toml" = "读取 macOS 上的全局 settings.toml。"
+"fs.write:~/Library/Application Support/ai.l0ng.openidea/settings.toml" = "把下载到的全局设置写回 macOS 的 settings.toml。"
+"fs.read:~/.config/ai.l0ng.openidea/settings.toml" = "读取 Linux 上的全局 settings.toml。"
+"fs.write:~/.config/ai.l0ng.openidea/settings.toml" = "把下载到的全局设置写回 Linux 的 settings.toml。"
+"fs.read:~/AppData/Roaming/ai.l0ng.openidea/settings.toml" = "读取 Windows 上的全局 settings.toml。"
+"fs.write:~/AppData/Roaming/ai.l0ng.openidea/settings.toml" = "把下载到的全局设置写回 Windows 的 settings.toml。"
+
+[[contributes.commands]]
+id = "upload"
+title = "配置同步：上传到云端"
+category = "配置同步"
+
+[[contributes.commands]]
+id = "download"
+title = "配置同步：从云端下载"
+category = "配置同步"
+
+[[contributes.commands]]
+id = "replace"
+title = "配置同步：用云端覆盖本地"
+category = "配置同步"
+
+[contributes.settings]
+schema = "settings.schema.json"
+
+[[contributes.secrets]]
+name = "token"
+label = "访问令牌"
+description = "以 Authorization: Bearer 发送。插件读不到令牌本身。"
