@@ -79,3 +79,19 @@ openidea-plugin link
 本地链接、自行分发和自建静态插件市场不需要注册 OpenIDEA 账号。发布者使用 `openidea-plugin keygen` 生成 Ed25519 签名密钥，再用 `openidea-plugin pack` 签名打包。
 
 进入 OpenIDEA 默认插件市场需要 GitHub 账号和公开源码仓库，并向 [`l0ng-ai/openidea-plugins`](https://github.com/l0ng-ai/openidea-plugins) 提交发布者和版本信息 PR。本插件的正式发布者 ID 为 `jericho-yu`，插件 ID 为 `jericho-yu.config-sync`。
+
+## 发布私钥备份
+
+`release/jericho-yu.key.enc` 是发布私钥的 AES-256 加密备份，使用 PBKDF2-SHA256（600,000 次迭代）从解密密码派生密钥。解密密码单独保管，不存放在仓库中。
+
+换电脑恢复私钥时，在仓库根目录运行以下命令并输入解密密码：
+
+```bash
+umask 077
+mkdir -p .release
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 \
+  -in release/jericho-yu.key.enc \
+  -out .release/jericho-yu.key
+```
+
+恢复后即可用 `.release/jericho-yu.key` 继续签名新版本。`.release` 已被 Git 忽略，不要提交解密后的私钥。
