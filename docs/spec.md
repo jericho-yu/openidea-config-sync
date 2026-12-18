@@ -18,7 +18,7 @@
 - 同步全局 `settings.toml`，以及可选的当前项目 `.openidea/settings.toml`；增加其他用户数据时需要同步扩展权限声明。
 - 服务器由用户自行部署，不需要安装 OpenIDEA 或插件，只需实现兼容的 GET/POST 动态快照 API 和持久化存储。
 - 当前使用 Bearer 访问令牌认证，令牌由 OpenIDEA secrets 和系统钥匙串保管；网络与 TLS 验证由宿主提供。
-- 远程地址强制 HTTPS；仅 `localhost` 和 `127.0.0.1` 允许 HTTP 开发连接。拒绝缺失主机、非 HTTP(S) 协议、欺骗性回环主机和 URL userinfo。
+- 云端地址支持 HTTP 和 HTTPS。拒绝缺失主机、非 HTTP(S) 协议和 URL userinfo。HTTP 上访问令牌和快照明文传输；保存地址时宿主会说明连接不加密，拒绝是默认选项。主机尚未允许时，自动备份等无人值守调用会被直接拒绝，不会弹窗。
 - HTTP 错误提示不包含响应正文，避免泄露敏感值。
 
 ## 服务端约定
@@ -28,7 +28,7 @@
 - `GET <云端地址>`：有快照返回 `{"revision": 1, "files": {...}}`，没有返回 `404`。
 - `POST <云端地址>`：请求为 `{"revision": <上次版本>, "files": {...}}`，首次版本为 `0`。
 - 服务器原子地比较版本：一致则保存并加一，返回新版本；不一致返回 `409`。
-- 认证失败返回 `401` 或 `403`。远程访问由服务器提供可信 HTTPS。
+- 认证失败返回 `401` 或 `403`。服务器可以提供 HTTPS，也可以提供 HTTP。
 
 静态文件路由无法完成原子版本判断，不能单独作为兼容服务端。
 
@@ -36,7 +36,7 @@
 
 使用 OpenIDEA 的插件设置能力提供统一配置入口：
 
-- **云端地址**：必填，按实际解析后的协议和主机校验。
+- **云端地址**：必填，HTTP 或 HTTPS，按解析后的协议和主机校验。
 - **访问令牌**：Bearer 凭证，通过 secrets 保存，不明文回显。
 - **包含项目设置**：默认开启。
 - **自动备份**：默认关闭。
@@ -50,7 +50,7 @@ OpenIDEA v0.1.61 的 secrets 只能在请求头或 UTF-8 请求体中原样替�
 
 标准 Basic Auth 需要 `Base64(username:password)`；当前 SDK 和已检查的下一 nightly 均没有占位符 Base64 编码能力。因此当前版本不宣称支持 Basic Auth，不发送非标准认证头，也不把密码放进 URL 或普通设置。
 
-SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTPS GET/POST API。当前 SDK 没有 SSH 传输、私钥签名或 TLS 客户端证书配置能力；这些认证方式需要宿主新增对应能力后再设计。
+SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTP(S) GET/POST API。当前 SDK 没有 SSH 传输、出站 TCP、私钥签名、TLS 客户端证书或请求签名配置能力。因此 FTP、SFTP 和需要 SigV4 的 S3 都要等宿主提供对应能力后再设计。
 
 插件发布签名使用另一套 Ed25519 发布者密钥，与同步接口认证无关。自行分发不需要 OpenIDEA 账号；进入默认市场通过 GitHub 仓库和 PR 注册发布者。
 
@@ -83,9 +83,25 @@ SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTPS GET/POST AP
 - `cargo build --locked --release --target wasm32-wasip2` 通过，产物为 `dist/plugin.wasm`。
 - 官方 v0.1.61 `openidea-plugin check` 通过，定时激活、命令、设置、secret 和权限声明均被识别。
 - 独立临时服务器 API 已验证 Bearer、401、404、首次上传、后续上传、409 和下载；通过 SSH 本地转发再次验证真实 HTTP 访问。
+- 已在本机 OpenIDEA 安装并实际验证上传与下载：首次上传生成 revision 1，快照仅包含 `global/settings.toml`；下载返回 `GET 200`，本机文件哈希保持不变。
 
 待后续环境验收：
 
-- 本地 `openidea-plugin link` 及 OpenIDEA 管理页面中的实际设置、上传、下载和定时回调。
+- 在 OpenIDEA 中长期观察自动备份定时回调。
 - 使用可信域名证书的完整 TLS 连接；当前服务器测试使用 SSH 本地转发。
-- Basic Auth、SSH 公钥或客户端证书认证，等待宿主提供安全能力。
+- 远程明文 HTTP 的实际上传和下载。插件已接受这类地址；保存设置时宿主会单独授权，未授权的定时备份会被直接拒绝。
+- Basic Auth、SSH 公钥、客户端证书、FTP、SFTP 和 S3 SigV4，等待宿主提供安全能力。
+
+## 发布进度
+
+截至 2026-12-18：
+
+- 正式插件 ID 已确定为 `jericho-yu.config-sync`，首个发布版本为 `0.1.0`，MIT 许可证已加入仓库。
+- 发布源码已推送到 GitHub `main`，Release 对应提交为 `f7b58dc`。
+- 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.1.0.oiplugin`，SHA-256 为 `1001a07f2544f16196fdc10ce27c994133d7098e717eddb889cce38bc90c7e89`。
+- 明文发布私钥仅保存在本机被 Git 忽略的 `.release/jericho-yu.key`；仓库中的 `release/jericho-yu.key.enc` 是已通过解密比对的 AES-256 加密备份，解密密码单独保管。
+- [GitHub Release v0.1.0](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.1.0) 已发布，远端安装包 SHA-256 与本地一致。
+- 官方注册脚本的 17 项测试、PR 所有权校验，以及本插件的 Release 下载、SHA-256、安装包、发布者签名和索引生成检查均已通过。
+- 已提交 [OpenIDEA 插件市场上架 PR #861](https://github.com/l0ng-ai/openidea-plugins/pull/861)。PR 当前开放且可合并，官方 `Registry` 检查正在排队，等待检查通过和维护者审核合并。
+- 本地全市场下载校验因数百个插件历史包下载超过 15 分钟而终止，完整全量检查由上架 PR 的官方 CI 执行。
+- 市场 PR 合并后，插件预计在一小时内进入 OpenIDEA 默认插件市场。

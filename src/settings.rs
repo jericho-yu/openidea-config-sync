@@ -35,16 +35,11 @@ fn validate_endpoint(value: &str) -> Result<String, Error> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("云端地址不能包含账号或密码，请使用插件的凭证设置。".into());
     }
-    let host = parsed.host_str().ok_or("云端地址缺少主机名。")?;
-    match parsed.scheme() {
-        "https" => {}
-        "http" if host == "localhost" || host == "127.0.0.1" => {}
-        "http" => {
-            return Err(
-                "远程云端地址必须使用 HTTPS，本机 HTTP 仅支持 localhost 或 127.0.0.1。".into(),
-            );
-        }
-        _ => return Err("云端地址只支持 HTTPS，或本机的 HTTP。".into()),
+    if parsed.host_str().is_none() {
+        return Err("云端地址缺少主机名。".into());
+    }
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("云端地址只支持 HTTP 或 HTTPS。".into());
     }
     Ok(value.to_string())
 }
@@ -62,42 +57,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_https_and_explicit_loopback_http() {
+    fn accepts_http_and_https_endpoints() {
         assert_eq!(
             validate_endpoint("https://sync.example.com/v1/config/").unwrap(),
             "https://sync.example.com/v1/config"
         );
-        assert_eq!(
-            validate_endpoint("http://localhost:8080/config").unwrap(),
-            "http://localhost:8080/config"
-        );
-        assert_eq!(
-            validate_endpoint("http://127.0.0.1:8080").unwrap(),
-            "http://127.0.0.1:8080"
-        );
-    }
-
-    #[test]
-    fn rejects_empty_missing_host_remote_http_and_lookalike_hosts() {
         for value in [
-            "",
-            "https://",
+            "http://localhost:8080/config",
+            "http://127.0.0.1:8080",
             "http://sync.example.com/config",
             "http://localhost.evil.com/config",
             "http://127.0.0.1.evil.com/config",
-            "ftp://sync.example.com/config",
         ] {
+            assert_eq!(validate_endpoint(value).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn rejects_empty_missing_host_and_non_http_schemes() {
+        for value in ["", "https://", "ftp://sync.example.com/config"] {
             assert!(validate_endpoint(value).is_err(), "accepted {value}");
         }
     }
 
     #[test]
     fn rejects_credentials_in_the_endpoint() {
-        let error = validate_endpoint("https://user:password@sync.example.com/config")
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("不能包含账号或密码"));
-        assert!(!error.contains("password"));
+        for value in [
+            "https://user:password@sync.example.com/config",
+            "http://user:password@sync.example.com/config",
+        ] {
+            let error = validate_endpoint(value).unwrap_err().to_string();
+            assert!(error.contains("不能包含账号或密码"), "{value}: {error}");
+            assert!(!error.contains("password"), "{value}: {error}");
+        }
     }
 
     #[test]

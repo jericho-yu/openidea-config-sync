@@ -14,6 +14,7 @@ optional = [
   "project.read",
   "project.write",
   "net:setting:endpoint",
+  "net.http:setting:endpoint",
   "fs.read:~/Library/Application Support/ai.l0ng.openidea/settings.toml",
   "fs.write:~/Library/Application Support/ai.l0ng.openidea/settings.toml",
   "fs.read:~/.config/ai.l0ng.openidea/settings.toml",
@@ -25,7 +26,8 @@ optional = [
 [capabilities.reasons]
 "project.read" = "读取当前项目的 .openidea/settings.toml，以便同步项目级设置。"
 "project.write" = "把下载到的项目设置写回 .openidea/settings.toml。"
-"net:setting:endpoint" = "向你填写的云端地址上传设置快照，并在下载时拉取。"
+"net:setting:endpoint" = "向你填写的 HTTPS 云端地址上传设置快照，并在下载时拉取。"
+"net.http:setting:endpoint" = "向你填写的明文 HTTP 云端地址上传和下载设置快照。连接不加密，令牌和快照会明文传输。"
 "fs.read:~/Library/Application Support/ai.l0ng.openidea/settings.toml" = "读取 macOS 上的全局 settings.toml。"
 "fs.write:~/Library/Application Support/ai.l0ng.openidea/settings.toml" = "把下载到的全局设置写回 macOS 的 settings.toml。"
 "fs.read:~/.config/ai.l0ng.openidea/settings.toml" = "读取 Linux 上的全局 settings.toml。"

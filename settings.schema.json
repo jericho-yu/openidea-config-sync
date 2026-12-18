@@ -3,7 +3,7 @@
     "endpoint": {
       "type": "string",
       "title": "云端地址",
-      "description": "存放一份设置快照的 HTTPS 地址。上传用 POST，下载用 GET。",
+      "description": "存放一份设置快照的 HTTP 或 HTTPS 地址。上传用 POST，下载用 GET。使用 HTTP 时，访问令牌和快照会明文传输。",
       "default": ""
     },
     "includeProject": {
