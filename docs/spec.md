@@ -94,7 +94,18 @@ SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTP(S) GET/POST 
 
 ## 发布进度
 
-截至 2026-12-18：
+市场 PR 合并后，新版本预计在一小时内进入 OpenIDEA 默认插件市场。
+
+### 0.1.1（2026-12-20）
+
+- 新增远程明文 HTTP 云端地址和可选权限 `net.http:setting:endpoint`。发布提交为 `f04df8e`，标签为 `v0.1.1`。
+- 发布前 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（20 项）和官方 v0.1.61 `openidea-plugin check` 均通过。
+- 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.1.1.oiplugin`，SHA-256 为 `83b48d10743723beab182c1eca36a0239ac43512b289cabc0f988a451e6aa929`。
+- [GitHub Release v0.1.1](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.1.1) 已发布，远端安装包 SHA-256 与本地一致。
+- 官方注册脚本的 17 项测试和 PR 所有权校验已通过。本次没有在本地复现下载、发布者签名和索引生成检查，由 PR 的官方 CI 执行。
+- 已提交 [OpenIDEA 插件市场更新 PR #913](https://github.com/l0ng-ai/openidea-plugins/pull/913)，在条目中追加 0.1.1 并保留 0.1.0。提交时 PR 开放且可合并，官方 `Registry` 检查正在排队，等待检查通过和维护者合并。
+
+### 0.1.0（2026-12-18）
 
 - 正式插件 ID 已确定为 `jericho-yu.config-sync`，首个发布版本为 `0.1.0`，MIT 许可证已加入仓库。
 - 发布源码已推送到 GitHub `main`，Release 对应提交为 `f7b58dc`。
@@ -102,6 +113,5 @@ SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTP(S) GET/POST 
 - 明文发布私钥仅保存在本机被 Git 忽略的 `.release/jericho-yu.key`；仓库中的 `release/jericho-yu.key.enc` 是已通过解密比对的 AES-256 加密备份，解密密码单独保管。
 - [GitHub Release v0.1.0](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.1.0) 已发布，远端安装包 SHA-256 与本地一致。
 - 官方注册脚本的 17 项测试、PR 所有权校验，以及本插件的 Release 下载、SHA-256、安装包、发布者签名和索引生成检查均已通过。
-- 已提交 [OpenIDEA 插件市场上架 PR #861](https://github.com/l0ng-ai/openidea-plugins/pull/861)。PR 当前开放且可合并，官方 `Registry` 检查正在排队，等待检查通过和维护者审核合并。
+- [OpenIDEA 插件市场上架 PR #861](https://github.com/l0ng-ai/openidea-plugins/pull/861) 的官方 `Registry` 检查通过，已于 2026-12-18 合并。
 - 本地全市场下载校验因数百个插件历史包下载超过 15 分钟而终止，完整全量检查由上架 PR 的官方 CI 执行。
-- 市场 PR 合并后，插件预计在一小时内进入 OpenIDEA 默认插件市场。
