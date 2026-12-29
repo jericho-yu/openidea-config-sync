@@ -6,9 +6,9 @@
 
 ## 核心能力
 
-- **手动上传与下载**：通过命令面板上传本机设置、下载远端设置，或显式用云端覆盖本地。
+- **手动上传与下载**：通过设置页按钮或命令面板上传本机设置、下载远端设置，或显式用云端覆盖本地。
 - **自动备份**：默认关闭；开启后按 1–1440 分钟的设定间隔检查，默认 60 分钟，只在内容变化时上传。
-- **冲突保护**：服务器通过 `revision` 实现乐观并发控制；冲突时停止，不自动覆盖云端或本地。
+- **冲突保护**：通过 `revision` 实现乐观并发控制，HTTP 由服务器判断，SSH 由远端脚本加锁判断；冲突时停止，不自动覆盖云端或本地。
 - **敏感配置保护**：上传前移除敏感 TOML 项，下载时合并回本机保留的敏感值。
 
 自动备份只在 OpenIDEA 运行时执行。每分钟定时回调读取频率设置；无变化不上传，相同错误去重通知。定时回调没有项目上下文时，沿用上次已同步的项目快照，避免全量 POST 误删远端项目设置。
@@ -16,12 +16,13 @@
 ## 当前实现范围
 
 - 同步全局 `settings.toml`，以及可选的当前项目 `.openidea/settings.toml`；增加其他用户数据时需要同步扩展权限声明。
-- 服务器由用户自行部署，不需要安装 OpenIDEA 或插件，只需实现兼容的 GET/POST 动态快照 API 和持久化存储。
-- 当前使用 Bearer 访问令牌认证，令牌由 OpenIDEA secrets 和系统钥匙串保管；网络与 TLS 验证由宿主提供。
+- 传输方式为 HTTP（默认）或 SSH 密钥，对应设置 `transport`。
+- 服务器由用户自行部署，不需要安装 OpenIDEA 或插件。HTTP 方式需要实现兼容的 GET/POST 动态快照 API 和持久化存储。
+- HTTP 使用 Bearer 访问令牌认证，令牌由 OpenIDEA secrets 和系统钥匙串保管；网络与 TLS 验证由宿主提供。
 - 云端地址支持 HTTP 和 HTTPS。拒绝缺失主机、非 HTTP(S) 协议和 URL userinfo。HTTP 上访问令牌和快照明文传输；保存地址时宿主会说明连接不加密，拒绝是默认选项。主机尚未允许时，自动备份等无人值守调用会被直接拒绝，不会弹窗。
 - HTTP 错误提示不包含响应正文，避免泄露敏感值。
 
-## 服务端约定
+## HTTP 服务端约定
 
 一个令牌对应一份快照：
 
@@ -32,17 +33,32 @@
 
 静态文件路由无法完成原子版本判断，不能单独作为兼容服务端。
 
+## SSH 约定
+
+- 通过可选能力 `process:ssh` 运行系统 `ssh`，使用 `BatchMode=yes`，保留默认的主机密钥检查。
+- 快照为 `~/.openidea-config-sync/snapshot`：第一行是 `revision`，第二行是 `files` 的 JSON。目录和文件只有该用户可访问。
+- 上传脚本用 `flock` 加锁，核对版本和字节数后用 `mv` 原子替换。下载输出先打印标记行，忽略登录脚本的输出。
+- 远端脚本退出码：44 没有快照，49 版本冲突，69 缺少 `flock`，73 无法读写，74 数据不完整，75 正被占用；255 是 `ssh` 自身失败。
+- SSH 主机只接受字母、数字和 `. _ - @`，各部分不能以 `-` 开头，防止被当作 `ssh` 选项。
+- 不显示 `ssh` 的 stderr 原文，只按原因给出提示。
+
+## 目标绑定
+
+`revision` 和 `synced` 与存储键 `target`（URL 或 `ssh://主机:端口`）绑定。目标变化后按首次同步处理。0.1.1 及以前没有 `target`，视为 HTTP 目标。
+
 ## 插件管理页面
 
 使用 OpenIDEA 的插件设置能力提供统一配置入口：
 
-- **云端地址**：必填，HTTP 或 HTTPS，按解析后的协议和主机校验。
-- **访问令牌**：Bearer 凭证，通过 secrets 保存，不明文回显。
+- **连接方式**：HTTP 或 SSH，默认 HTTP。
+- **云端地址**：HTTP 时必填，HTTP 或 HTTPS，按解析后的协议和主机校验。
+- **SSH 主机、SSH 端口**：SSH 时显示；端口 0 表示使用 SSH 配置。
+- **访问令牌**：仅 HTTP 需要，由用户自行生成的 Bearer 凭证，通过 secrets 保存，不明文回显。
 - **包含项目设置**：默认开启。
 - **自动备份**：默认关闭。
 - **自动备份频率（分钟）**：整数，默认 60，范围 1–1440。
 
-上传、下载和强制覆盖继续通过命令面板执行。凭证不得写入同步快照、普通设置或错误日志。
+测试连接、上传、下载和强制覆盖都有设置页按钮和命令面板命令。`when` 和 `enumOptions` 要求 `engines.openidea = "^1.21"`。凭证不得写入同步快照、普通设置或错误日志。
 
 ## 认证能力边界
 
@@ -50,7 +66,7 @@ OpenIDEA v0.1.61 的 secrets 只能在请求头或 UTF-8 请求体中原样替�
 
 标准 Basic Auth 需要 `Base64(username:password)`；当前 SDK 和已检查的下一 nightly 均没有占位符 Base64 编码能力。因此当前版本不宣称支持 Basic Auth，不发送非标准认证头，也不把密码放进 URL 或普通设置。
 
-SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTP(S) GET/POST API。当前 SDK 没有 SSH 传输、出站 TCP、私钥签名、TLS 客户端证书或请求签名配置能力。因此 FTP、SFTP 和需要 SigV4 的 S3 都要等宿主提供对应能力后再设计。
+SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 管理，插件不接触私钥。插件读不到 secrets 明文，因此不支持 SSH 密码。当前 SDK 没有 TLS 客户端证书或请求签名能力，S3 SigV4 仍需等待宿主支持；FTP、SFTP 未实现。
 
 插件发布签名使用另一套 Ed25519 发布者密钥，与同步接口认证无关。自行分发不需要 OpenIDEA 账号；进入默认市场通过 GitHub 仓库和 PR 注册发布者。
 
@@ -67,7 +83,7 @@ SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTP(S) GET/POST 
 
 ## 依赖
 
-- `openidea-plugin`：固定为 `v0.1.61`，用于插件注册、命令、定时事件、宿主网络/TLS、secrets、storage，以及项目和全局文件读写。
+- `openidea-plugin`：固定为 `v0.1.61`，用于插件注册、命令、定时事件、宿主网络/TLS、secrets、storage，运行 `ssh`，以及项目和全局文件读写。
 - `serde_json = "1"`：快照请求、响应和本地同步状态的 JSON 序列化。
 - `toml_edit = "0.23"`：保留注释和格式的敏感 TOML 拆分与合并。
 - `url = "2"`：服务器地址解析和校验。
@@ -78,7 +94,8 @@ SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTP(S) GET/POST 
 
 已完成：
 
-- `cargo test --locked`：20 项测试通过，覆盖 URL、认证、TOML、协议、冲突、自动备份和文件写回异常。
+- `cargo test --locked`：30 项测试通过，覆盖 URL、认证、TOML、HTTP 与 SSH 协议、冲突、目标切换、自动备份和文件写回异常。
+- 用 Debian 12 容器里的真实 `sshd` 验证了测试连接、上传、再次上传、覆盖下载、版本冲突、数据截断和锁占用。
 - `cargo fmt --check` 与 `cargo clippy --locked --all-targets -- -D warnings` 通过。
 - `cargo build --locked --release --target wasm32-wasip2` 通过，产物为 `dist/plugin.wasm`。
 - 官方 v0.1.61 `openidea-plugin check` 通过，定时激活、命令、设置、secret 和权限声明均被识别。
@@ -90,11 +107,16 @@ SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTP(S) GET/POST 
 - 在 OpenIDEA 中长期观察自动备份定时回调。
 - 使用可信域名证书的完整 TLS 连接；当前服务器测试使用 SSH 本地转发。
 - 远程明文 HTTP 的实际上传和下载。插件已接受这类地址；保存设置时宿主会单独授权，未授权的定时备份会被直接拒绝。
-- Basic Auth、SSH 公钥、客户端证书、FTP、SFTP 和 S3 SigV4，等待宿主提供安全能力。
+- 在 OpenIDEA 中授权 `process:ssh`，并用设置页按钮对真实服务器完成 SSH 同步。
+- Basic Auth、客户端证书和 S3 SigV4，等待宿主提供安全能力。
 
 ## 发布进度
 
 市场 PR 合并后，新版本预计在一小时内进入 OpenIDEA 默认插件市场。
+
+### 未发布
+
+- 新增 SSH 密钥连接方式、设置页按钮、「测试连接」命令和填写说明。
 
 ### 0.1.1（2026-12-20）
 
@@ -103,7 +125,7 @@ SSH 公钥适用于 SSH/SFTP 登录，不能直接认证当前 HTTP(S) GET/POST 
 - 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.1.1.oiplugin`，SHA-256 为 `83b48d10743723beab182c1eca36a0239ac43512b289cabc0f988a451e6aa929`。
 - [GitHub Release v0.1.1](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.1.1) 已发布，远端安装包 SHA-256 与本地一致。
 - 官方注册脚本的 17 项测试和 PR 所有权校验已通过。本次没有在本地复现下载、发布者签名和索引生成检查，由 PR 的官方 CI 执行。
-- 已提交 [OpenIDEA 插件市场更新 PR #913](https://github.com/l0ng-ai/openidea-plugins/pull/913)，在条目中追加 0.1.1 并保留 0.1.0。提交时 PR 开放且可合并，官方 `Registry` 检查正在排队，等待检查通过和维护者合并。
+- 已提交 [OpenIDEA 插件市场更新 PR #913](https://github.com/l0ng-ai/openidea-plugins/pull/913)，在条目中追加 0.1.1 并保留 0.1.0。官方 `registry` 检查通过，已于 2026-12-20 合并。
 
 ### 0.1.0（2026-12-18）
 

@@ -1,5 +1,6 @@
 mod sensitive;
 mod settings;
+mod ssh;
 
 use std::collections::BTreeMap;
 
@@ -7,6 +8,7 @@ use openidea_plugin::{
     Error, Event, HttpRequest, Invocation, NotificationLevel, Plugin, Project, host,
     register_plugin,
 };
+use settings::Remote;
 
 // shortcut: the SDK mock rejects `~/` even though its error text allows it; tests use an absolute path.
 #[cfg(not(test))]
@@ -22,6 +24,7 @@ const GLOBAL_KEY: &str = "global/settings.toml";
 const PROJECT_KEY: &str = "project/settings.toml";
 const REV_KEY: &str = "revision";
 const SYNCED_KEY: &str = "synced";
+const TARGET_KEY: &str = "target";
 const AUTO_ELAPSED_KEY: &str = "autoBackupElapsedMinutes";
 const AUTO_ERROR_KEY: &str = "autoBackupError";
 
@@ -39,6 +42,7 @@ impl Plugin for ConfigSync {
             "upload" => upload(ctx),
             "download" => download(ctx, false),
             "replace" => download(ctx, true),
+            "test" => test_connection(),
             _ => Err(format!("未知命令 {id}").into()),
         }
     }
@@ -57,6 +61,13 @@ impl Plugin for ConfigSync {
 
 register_plugin!(ConfigSync);
 
+/// What the cloud holds.
+#[derive(Debug)]
+struct Snapshot {
+    revision: u64,
+    files: BTreeMap<String, String>,
+}
+
 struct Local {
     /// Redacted text that is safe to put on the cloud.
     files: BTreeMap<String, String>,
@@ -74,8 +85,8 @@ fn upload(ctx: &Invocation) -> Result<Option<String>, Error> {
     if local.files.is_empty() {
         return Err("没有可上传的设置。允许读取 settings.toml，或打开一个项目。".into());
     }
-    let revision = upload_files(&config.endpoint, &local.files)?;
-    remember(revision, &local.files)?;
+    let revision = push(&config.remote, &local.files)?;
+    remember(&config.remote, revision, &local.files)?;
     clear_automatic_error();
     host::notify(
         NotificationLevel::Info,
@@ -85,18 +96,52 @@ fn upload(ctx: &Invocation) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
-fn upload_files(endpoint: &str, files: &BTreeMap<String, String>) -> Result<u64, Error> {
-    let base = stored_revision()?;
+fn test_connection() -> Result<Option<String>, Error> {
+    let _task = host::begin_task("正在测试连接", false);
+    let config = settings::load()?;
+    let message = match (fetch(&config.remote)?, &config.remote) {
+        (Some(snapshot), _) => format!("连接正常，云端版本 {}。", snapshot.revision),
+        (None, Remote::Ssh(_)) => "连接正常，云端还没有快照，可以上传。".to_string(),
+        // The protocol answers 404 for an empty cloud, and so does any server without the route.
+        (None, Remote::Http(_)) => {
+            "服务器返回 404：云端还没有快照，或者这个地址不是快照接口。".to_string()
+        }
+    };
+    host::notify(NotificationLevel::Info, "配置同步", &message);
+    Ok(None)
+}
+
+fn fetch(remote: &Remote) -> Result<Option<Snapshot>, Error> {
+    let endpoint = match remote {
+        Remote::Ssh(target) => return ssh::fetch(target),
+        Remote::Http(endpoint) => endpoint,
+    };
+    let request = HttpRequest::get(endpoint).header("authorization", settings::AUTHORIZATION);
+    let Some(response) = send(request)? else {
+        return Ok(None);
+    };
+    let document = json(&response.body)?;
+    Ok(Some(Snapshot {
+        revision: revision_of(&document)?,
+        files: files_of(&document)?,
+    }))
+}
+
+fn push(remote: &Remote, files: &BTreeMap<String, String>) -> Result<u64, Error> {
+    let base = stored_revision(remote)?;
+    let endpoint = match remote {
+        Remote::Ssh(target) => return ssh::push(target, base, files),
+        Remote::Http(endpoint) => endpoint,
+    };
     let body = serde_json::json!({ "revision": base, "files": files });
-    let response = send(
-        HttpRequest::post(
-            endpoint,
-            serde_json::to_vec(&body).map_err(|e| e.to_string())?,
-        )
-        .header("authorization", settings::AUTHORIZATION)
-        .header("content-type", "application/json"),
-    )?;
-    revision_of(&response.body)
+    let request = HttpRequest::post(
+        endpoint,
+        serde_json::to_vec(&body).map_err(|e| e.to_string())?,
+    )
+    .header("authorization", settings::AUTHORIZATION)
+    .header("content-type", "application/json");
+    let response = send(request)?.ok_or(NOT_AN_ENDPOINT)?;
+    revision_of(&json(&response.body)?)
 }
 
 fn automatic_backup(ctx: &Invocation) -> Result<(), Error> {
@@ -115,18 +160,20 @@ fn automatic_backup(ctx: &Invocation) -> Result<(), Error> {
 
     let mut local = read_local(ctx, config.include_project)?;
     if config.include_project && ctx.project().is_none() {
-        restore_project_snapshot(&mut local.files)?;
+        restore_project_snapshot(&config.remote, &mut local.files)?;
     }
     if local.files.is_empty() {
         return Err("没有可自动备份的设置。允许读取 settings.toml，或打开一个项目。".into());
     }
-    if host::storage::get(SYNCED_KEY)?.as_deref() == Some(&canonical(&local.files)) {
+    if synced(&config.remote)?.as_deref() == Some(&canonical(&local.files)) {
         clear_automatic_error();
         return Ok(());
     }
 
-    let revision = upload_files(&config.endpoint, &local.files)?;
-    remember(revision, &local.files)?;
+    // Without a task the host stops the call after a few seconds, too soon for a slow SSH login.
+    let _task = host::begin_task("正在自动备份设置", false);
+    let revision = push(&config.remote, &local.files)?;
+    remember(&config.remote, revision, &local.files)?;
     clear_automatic_error();
     host::notify(
         NotificationLevel::Info,
@@ -136,9 +183,12 @@ fn automatic_backup(ctx: &Invocation) -> Result<(), Error> {
     Ok(())
 }
 
-fn restore_project_snapshot(files: &mut BTreeMap<String, String>) -> Result<(), Error> {
-    let Some(previous) = host::storage::get(SYNCED_KEY)? else {
-        if stored_revision()? != 0 {
+fn restore_project_snapshot(
+    remote: &Remote,
+    files: &mut BTreeMap<String, String>,
+) -> Result<(), Error> {
+    let Some(previous) = synced(remote)? else {
+        if stored_revision(remote)? != 0 {
             return Err(
                 "无法确认上次同步的项目设置，自动备份未上传。请打开项目后手动同步。".into(),
             );
@@ -175,20 +225,13 @@ fn download(ctx: &Invocation, force: bool) -> Result<Option<String>, Error> {
     let _task = host::begin_task("正在下载设置", false);
     let config = settings::load()?;
     let local = read_local(ctx, config.include_project)?;
-    if !force && dirty(&local)? {
+    if !force && dirty(&config.remote, &local)? {
         return Err("本地设置有未上传的修改。先上传，或运行「配置同步：用云端覆盖本地」。".into());
     }
-    let response =
-        send(HttpRequest::get(&config.endpoint).header("authorization", settings::AUTHORIZATION))?;
-    let document: serde_json::Value =
-        serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-    let revision = document
-        .get("revision")
-        .and_then(|n| n.as_u64())
-        .ok_or("云端响应没有 revision")?;
-    let remote = files_of(&document)?;
-    apply(ctx, &local, &remote)?;
-    remember(revision, &remote)?;
+    let Snapshot { revision, files } =
+        fetch(&config.remote)?.ok_or("云端还没有快照。请先上传。")?;
+    apply(ctx, &local, &files)?;
+    remember(&config.remote, revision, &files)?;
     clear_automatic_error();
     host::notify(
         NotificationLevel::Info,
@@ -198,13 +241,20 @@ fn download(ctx: &Invocation, force: bool) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
-fn send(request: HttpRequest) -> Result<openidea_plugin::HttpResponse, Error> {
+const NOT_AN_ENDPOINT: &str =
+    "这个地址不是快照接口。请填写服务器上快照接口的完整地址，或把连接方式改为 SSH。";
+
+/// `None` is a 404.
+fn send(request: HttpRequest) -> Result<Option<openidea_plugin::HttpResponse>, Error> {
     let response = host::fetch(&request)?;
     if response.status == 409 {
         return Err("云端快照已更新。先下载，再上传。".into());
     }
     if response.status == 404 {
-        return Err("云端还没有快照。".into());
+        return Ok(None);
+    }
+    if response.status == 405 {
+        return Err(NOT_AN_ENDPOINT.into());
     }
     if matches!(response.status, 401 | 403) {
         return Err(format!("云端认证失败（HTTP {}）。请检查访问令牌。", response.status).into());
@@ -212,7 +262,7 @@ fn send(request: HttpRequest) -> Result<openidea_plugin::HttpResponse, Error> {
     if !(200..300).contains(&response.status) {
         return Err(format!("云端返回 HTTP {}。", response.status).into());
     }
-    Ok(response)
+    Ok(Some(response))
 }
 
 fn read_local(ctx: &Invocation, include_project: bool) -> Result<Local, Error> {
@@ -319,21 +369,42 @@ fn apply(ctx: &Invocation, local: &Local, remote: &BTreeMap<String, String>) -> 
     Ok(())
 }
 
-fn dirty(local: &Local) -> Result<bool, Error> {
+fn dirty(remote: &Remote, local: &Local) -> Result<bool, Error> {
     let current = canonical(&local.files);
-    match host::storage::get(SYNCED_KEY)? {
+    match synced(remote)? {
         Some(previous) => Ok(previous != current),
         None => Ok(!local.files.is_empty()),
     }
 }
 
-fn stored_revision() -> Result<u64, Error> {
+/// Whether the stored revision and files describe this remote. After switching to another
+/// one they mean nothing, and using them would report a conflict that never clears.
+fn known(remote: &Remote) -> Result<bool, Error> {
+    Ok(match host::storage::get(TARGET_KEY)? {
+        Some(target) => target == remote.id(),
+        // Versions up to 0.1.1 stored no target and only spoke HTTP.
+        None => matches!(remote, Remote::Http(_)),
+    })
+}
+
+fn synced(remote: &Remote) -> Result<Option<String>, Error> {
+    if !known(remote)? {
+        return Ok(None);
+    }
+    host::storage::get(SYNCED_KEY)
+}
+
+fn stored_revision(remote: &Remote) -> Result<u64, Error> {
+    if !known(remote)? {
+        return Ok(0);
+    }
     Ok(host::storage::get(REV_KEY)?
         .and_then(|value| value.parse().ok())
         .unwrap_or(0))
 }
 
-fn remember(revision: u64, files: &BTreeMap<String, String>) -> Result<(), Error> {
+fn remember(remote: &Remote, revision: u64, files: &BTreeMap<String, String>) -> Result<(), Error> {
+    host::storage::set(TARGET_KEY, &remote.id())?;
     host::storage::set(REV_KEY, &revision.to_string())?;
     host::storage::set(SYNCED_KEY, &canonical(files))?;
     Ok(())
@@ -343,8 +414,12 @@ fn canonical(files: &BTreeMap<String, String>) -> String {
     serde_json::to_string(files).unwrap_or_else(|_| "{}".into())
 }
 
-fn revision_of(body: &[u8]) -> Result<u64, Error> {
-    let document: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+/// A web page here means the address is a site, not the snapshot route.
+fn json(body: &[u8]) -> Result<serde_json::Value, Error> {
+    serde_json::from_slice(body).map_err(|_| NOT_AN_ENDPOINT.into())
+}
+
+fn revision_of(document: &serde_json::Value) -> Result<u64, Error> {
     document
         .get("revision")
         .and_then(|n| n.as_u64())
@@ -591,11 +666,9 @@ mod tests {
 
     #[test]
     fn response_payloads_are_validated_without_echoing_secrets() {
-        let error = revision_of(br#"{"token":"json-secret""#)
-            .unwrap_err()
-            .to_string();
+        let error = json(br#"{"token":"json-secret""#).unwrap_err().to_string();
         assert!(!error.contains("json-secret"));
-        assert!(revision_of(br#"{"files":{}}"#).is_err());
+        assert!(revision_of(&serde_json::json!({"files": {}})).is_err());
         assert!(files_of(&serde_json::json!({"revision": 1})).is_err());
         assert!(files_of(&serde_json::json!({"files": {"global/settings.toml": 42}})).is_err());
     }
@@ -695,6 +768,136 @@ mod tests {
         assert_eq!(host::fs::read_file(MAC).unwrap(), "fontSize = 14\n");
         assert_eq!(host.storage().get(REV_KEY), None);
         assert_eq!(host.storage().get(SYNCED_KEY), None);
+    }
+
+    /// Answers like the remote scripts, with the snapshot file held in memory.
+    fn ssh_host() -> (MockHost, Arc<Mutex<Option<String>>>) {
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "project.read",
+            "project.write",
+            "process:ssh",
+            &format!("fs.read:{MAC}"),
+            &format!("fs.write:{MAC}"),
+        ]);
+        host.set_setting("transport", "\"ssh\"");
+        host.set_setting("sshHost", "\"me@192.0.2.1\"");
+        host.set_setting("autoBackup", "true");
+        host.set_setting("autoBackupIntervalMinutes", "1");
+        host.add_external_file(MAC, "fontSize = 14\n");
+        let file = Arc::new(Mutex::new(None::<String>));
+        let stored = Arc::clone(&file);
+        host.on_process("ssh", move |args, stdin| {
+            let mut stored = stored.lock().expect("snapshot");
+            let remote = args.last().expect("remote command");
+            let Some(body) = stdin else {
+                return Ok(match stored.as_deref() {
+                    Some(text) => {
+                        output(0, &format!("motd\nopenidea-config-sync:begin\n{text}"), "")
+                    }
+                    None => output(44, "", ""),
+                });
+            };
+            let current = stored
+                .as_deref()
+                .and_then(|text| text.lines().next())
+                .unwrap_or("0")
+                .to_string();
+            if !remote.ends_with(&format!(" sh {current} {}", body.len())) {
+                return Ok(output(49, "", ""));
+            }
+            *stored = Some(body.to_string());
+            Ok(output(0, "", ""))
+        });
+        (host, file)
+    }
+
+    fn output(status: i32, stdout: &str, stderr: &str) -> openidea_plugin::ProcessOutput {
+        openidea_plugin::ProcessOutput {
+            status: Some(status),
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+        }
+    }
+
+    #[test]
+    fn ssh_uploads_conflicts_and_replaces_without_a_token() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let (host, file) = ssh_host();
+        let mut plugin = ConfigSync;
+        let mut run = |id: &str| plugin.run_command(id, &host.invocation(), None);
+
+        run("test").unwrap();
+        assert!(run("replace").unwrap_err().to_string().contains("先上传"));
+        run("upload").unwrap();
+        run("upload").unwrap();
+        assert_eq!(host.storage().get(REV_KEY).map(String::as_str), Some("2"));
+        assert!(file.lock().unwrap().as_deref().unwrap().starts_with("2\n"));
+
+        *file.lock().unwrap() =
+            Some("5\n{\"global/settings.toml\":\"fontSize = 20\\n\"}\n".to_string());
+        assert!(run("upload").unwrap_err().to_string().contains("先下载"));
+        run("download").unwrap();
+        assert_eq!(host::fs::read_file(MAC).unwrap(), "fontSize = 20\n");
+        assert_eq!(host.storage().get(REV_KEY).map(String::as_str), Some("5"));
+        assert!(host.requests().is_empty());
+    }
+
+    #[test]
+    fn ssh_login_failure_explains_the_key_setup() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let (host, _) = ssh_host();
+        host.on_process("ssh", |_, _| {
+            Ok(output(255, "", "Permission denied (publickey,password)."))
+        });
+        let error = ConfigSync
+            .run_command("upload", &host.invocation(), None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ssh-copy-id"), "{error}");
+        assert_eq!(host.storage().get(REV_KEY), None);
+    }
+
+    #[test]
+    fn automatic_backup_runs_over_ssh() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let (host, file) = ssh_host();
+        let mut plugin = ConfigSync;
+        plugin.handle_events(&[Event::Scheduled], &host.invocation());
+        plugin.handle_events(&[Event::Scheduled], &host.invocation());
+        assert_eq!(host.process_runs().len(), 1);
+        assert!(file.lock().unwrap().as_deref().unwrap().starts_with("1\n"));
+    }
+
+    #[test]
+    fn switching_the_remote_forgets_the_old_revision() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let (host, _) = ssh_host();
+        // State left by 0.1.1, which only spoke HTTP and stored no target.
+        host::storage::set(REV_KEY, "7").unwrap();
+        let http = Remote::Http("https://sync.example.com/config".into());
+        assert_eq!(stored_revision(&http).unwrap(), 7);
+        ConfigSync
+            .run_command("upload", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(host.storage().get(REV_KEY).map(String::as_str), Some("1"));
+        assert_eq!(stored_revision(&http).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_web_page_is_reported_as_the_wrong_address() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = automatic_host();
+        host.on_fetch(|_| Ok(response(200, "<!doctype html>")));
+        let mut plugin = ConfigSync;
+        for id in ["test", "upload", "replace"] {
+            let error = plugin
+                .run_command(id, &host.invocation(), None)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("不是快照接口"), "{id}: {error}");
+        }
+        assert_eq!(host.storage().get(REV_KEY), None);
     }
 
     fn automatic_host() -> MockHost {

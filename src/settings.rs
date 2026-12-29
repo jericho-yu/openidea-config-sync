@@ -1,23 +1,53 @@
 use openidea_plugin::{Error, host};
 use url::Url;
 
+use crate::ssh::Target;
+
 pub const AUTHORIZATION: &str = "Bearer {{secret:token}}";
+
+/// Where the snapshot is kept.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Remote {
+    Http(String),
+    Ssh(Target),
+}
+
+impl Remote {
+    /// Identifies the snapshot that the stored revision belongs to.
+    pub fn id(&self) -> String {
+        match self {
+            Self::Http(url) => url.clone(),
+            Self::Ssh(target) => format!("ssh://{}:{}", target.host, target.port),
+        }
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Settings {
-    pub endpoint: String,
+    pub remote: Remote,
     pub include_project: bool,
     pub auto_backup: bool,
     pub auto_backup_interval_minutes: u64,
 }
 
 pub fn load() -> Result<Settings, Error> {
-    let endpoint = validate_endpoint(&host::setting_string("endpoint").unwrap_or_default())?;
-    if !host::secret_is_set("token") {
-        return Err("先在 设置 › 插件 › 配置同步 里填写访问令牌。".into());
-    }
+    let remote = if host::setting_string("transport").as_deref() == Some("ssh") {
+        Remote::Ssh(Target {
+            host: validate_ssh_host(&host::setting_string("sshHost").unwrap_or_default())?,
+            port: ssh_port(host::setting_number("sshPort"))?,
+        })
+    } else {
+        let endpoint = validate_endpoint(&host::setting_string("endpoint").unwrap_or_default())?;
+        if !host::secret_is_set("token") {
+            return Err(
+                "先在 设置 › 插件 › 配置同步 里填写访问令牌。令牌由你自己设定，须与服务器上的一致。"
+                    .into(),
+            );
+        }
+        Remote::Http(endpoint)
+    };
     Ok(Settings {
-        endpoint,
+        remote,
         include_project: host::setting_bool("includeProject").unwrap_or(true),
         auto_backup: host::setting_bool("autoBackup").unwrap_or(false),
         auto_backup_interval_minutes: auto_backup_interval(host::setting_number(
@@ -42,6 +72,36 @@ fn validate_endpoint(value: &str) -> Result<String, Error> {
         return Err("云端地址只支持 HTTP 或 HTTPS。".into());
     }
     Ok(value.to_string())
+}
+
+/// Only plain names pass, so the value can never be read as an `ssh` option.
+fn validate_ssh_host(value: &str) -> Result<String, Error> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("先在 设置 › 插件 › 配置同步 里填写 SSH 主机。".into());
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@');
+    let parts: Vec<&str> = value.split('@').collect();
+    if !value.chars().all(plain)
+        || parts.len() > 2
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || part.starts_with('-'))
+    {
+        return Err(
+            "SSH 主机只填「用户名@地址」或 SSH 配置里的别名，不带 ssh:// 和端口；端口请单独填写。"
+                .into(),
+        );
+    }
+    Ok(value.to_string())
+}
+
+fn ssh_port(value: Option<f64>) -> Result<u16, Error> {
+    let value = value.unwrap_or(0.0);
+    if value.fract() != 0.0 || !(0.0..=65535.0).contains(&value) {
+        return Err("SSH 端口必须是 0 到 65535 之间的整数。".into());
+    }
+    Ok(value as u16)
 }
 
 fn auto_backup_interval(value: Option<f64>) -> Result<u64, Error> {
@@ -89,6 +149,35 @@ mod tests {
             let error = validate_endpoint(value).unwrap_err().to_string();
             assert!(error.contains("不能包含账号或密码"), "{value}: {error}");
             assert!(!error.contains("password"), "{value}: {error}");
+        }
+    }
+
+    #[test]
+    fn ssh_hosts_are_plain_names() {
+        for value in ["root@192.0.2.1", "sync-server", "me@sync.example.com"] {
+            assert_eq!(validate_ssh_host(value).unwrap(), value);
+        }
+        for value in [
+            "",
+            "-oProxyCommand=sh",
+            "me@-oProxyCommand",
+            "@host",
+            "me@",
+            "a@b@c",
+            "ssh://me@host",
+            "me@host:22",
+            "me@host; rm",
+        ] {
+            assert!(validate_ssh_host(value).is_err(), "accepted {value}");
+        }
+    }
+
+    #[test]
+    fn validates_ssh_port() {
+        assert_eq!(ssh_port(None).unwrap(), 0);
+        assert_eq!(ssh_port(Some(2222.0)).unwrap(), 2222);
+        for value in [-1.0, 22.5, 65536.0, f64::NAN] {
+            assert!(ssh_port(Some(value)).is_err(), "accepted {value}");
         }
     }
 

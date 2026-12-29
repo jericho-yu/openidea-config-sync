@@ -1,10 +1,39 @@
 {
   "properties": {
+    "transport": {
+      "type": "string",
+      "title": "连接方式",
+      "description": "SSH：服务器不用安装接口程序，也不需要访问令牌，但要先配置密钥登录。HTTP：服务器上要有快照接口。",
+      "presentation": "segmented",
+      "enum": ["http", "ssh"],
+      "enumOptions": [
+        { "value": "http", "label": "HTTP 接口" },
+        { "value": "ssh", "label": "SSH 密钥" }
+      ],
+      "default": "http"
+    },
     "endpoint": {
       "type": "string",
       "title": "云端地址",
-      "description": "存放一份设置快照的 HTTP 或 HTTPS 地址。上传用 POST，下载用 GET。使用 HTTP 时，访问令牌和快照会明文传输。",
-      "default": ""
+      "description": "快照接口的完整 HTTP 或 HTTPS 地址，不能是普通网站首页。访问令牌由你自己设定，例如用 openssl rand -hex 32 生成，服务器和下方「访问令牌」填同一串。使用 HTTP 时，令牌和快照会明文传输。",
+      "default": "",
+      "when": { "key": "transport", "equals": "http" }
+    },
+    "sshHost": {
+      "type": "string",
+      "title": "SSH 主机",
+      "description": "用户名@服务器地址，或 ~/.ssh/config 里的别名。首次使用前，在终端运行 ssh-copy-id 用户名@服务器地址，输入一次密码即可；插件不保存 SSH 密码。快照存放在服务器的 ~/.openidea-config-sync。",
+      "default": "",
+      "when": { "key": "transport", "equals": "ssh" }
+    },
+    "sshPort": {
+      "type": "integer",
+      "title": "SSH 端口",
+      "description": "0 表示使用 SSH 配置里的端口，没有配置时为 22。",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 65535,
+      "when": { "key": "transport", "equals": "ssh" }
     },
     "includeProject": {
       "type": "boolean",
