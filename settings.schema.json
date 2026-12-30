@@ -15,7 +15,7 @@
     "endpoint": {
       "type": "string",
       "title": "云端地址",
-      "description": "快照接口的完整 HTTP 或 HTTPS 地址，不能是普通网站首页。访问令牌由你自己设定，例如用 openssl rand -hex 32 生成，服务器和下方「访问令牌」填同一串。使用 HTTP 时，令牌和快照会明文传输。",
+      "description": "快照接口的完整 HTTP 或 HTTPS 地址，不能是普通网站首页。访问令牌由你自己设定，例如用 openssl rand -hex 32 生成，服务器和下方「访问令牌」填同一串。填写后点「绑定访问令牌到当前地址」。改地址后请重新填写该地址的令牌并再次绑定；未绑定前不会向服务器发送请求。使用 HTTP 时，令牌和快照会明文传输。",
       "default": "",
       "when": { "key": "transport", "equals": "http" }
     },

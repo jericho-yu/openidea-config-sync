@@ -57,6 +57,11 @@ id = "test"
 title = "配置同步：测试连接"
 category = "配置同步"
 
+[[contributes.commands]]
+id = "bind-token"
+title = "配置同步：绑定访问令牌"
+category = "配置同步"
+
 [contributes.settings]
 title = "配置同步"
 
@@ -64,6 +69,10 @@ title = "配置同步"
 id = "sync"
 title = "配置同步"
 schema = "settings.schema.json"
+
+[[contributes.settings.pages.actions]]
+title = "绑定访问令牌到当前地址"
+command = "bind-token"
 
 [[contributes.settings.pages.actions]]
 title = "测试连接"
@@ -84,4 +93,4 @@ command = "replace"
 [[contributes.secrets]]
 name = "token"
 label = "访问令牌（仅 HTTP，与服务器上的一致）"
-description = "由你自己设定的随机串，服务器和这里填同一串。以 Authorization: Bearer 发送，插件读不到令牌本身。使用 SSH 时留空。"
+description = "由你自己设定的随机串，服务器和这里填同一串。填写后点「绑定访问令牌到当前地址」。改地址后要重新填写并绑定。以 Authorization: Bearer 发送，插件读不到令牌本身。使用 SSH 时留空。"

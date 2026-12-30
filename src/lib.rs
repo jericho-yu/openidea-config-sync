@@ -43,6 +43,7 @@ impl Plugin for ConfigSync {
             "download" => download(ctx, false),
             "replace" => download(ctx, true),
             "test" => test_connection(),
+            "bind-token" => bind_token(),
             _ => Err(format!("未知命令 {id}").into()),
         }
     }
@@ -92,6 +93,16 @@ fn upload(ctx: &Invocation) -> Result<Option<String>, Error> {
         NotificationLevel::Info,
         "配置同步",
         &format!("已上传 {} 个文件，云端版本 {revision}。", local.files.len()),
+    );
+    Ok(None)
+}
+
+fn bind_token() -> Result<Option<String>, Error> {
+    settings::bind_token()?;
+    host::notify(
+        NotificationLevel::Info,
+        "配置同步",
+        "访问令牌已绑定到当前云端地址。",
     );
     Ok(None)
 }
@@ -469,6 +480,7 @@ mod tests {
         host.set_setting("endpoint", "\"https://sync.example.com/v1/config\"");
         host.declare_secret("token");
         host.set_secret("token", "t-1");
+        settings::bind_token().unwrap();
         host.add_external_file(MAC, "fontSize = 14\npassword = \"hunter2\"\n");
         host.add_file(PROJECT_REL, "theme = \"dark\"\ntoken = \"abc\"\n");
 
@@ -572,7 +584,7 @@ mod tests {
     #[test]
     fn settings_require_a_bearer_token() {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let host = MockHost::install().with_capabilities(&["secrets"]);
+        let host = MockHost::install().with_capabilities(&["secrets", "storage"]);
         host.declare_secret("token");
         host.set_setting("endpoint", "\"https://sync.example.com/config\"");
         host.set_setting("autoBackup", "true");
@@ -580,6 +592,9 @@ mod tests {
         let error = settings::load().unwrap_err().to_string();
         assert!(error.contains("访问令牌"));
         host.set_secret("token", "t-1");
+        let unbound = settings::load().unwrap_err().to_string();
+        assert!(unbound.contains("绑定"), "{unbound}");
+        settings::bind_token().unwrap();
         let config = settings::load().unwrap();
         assert!(config.auto_backup);
         assert_eq!(config.auto_backup_interval_minutes, 1);
@@ -752,6 +767,7 @@ mod tests {
         host.set_setting("endpoint", "\"https://sync.example.com/config\"");
         host.declare_secret("token");
         host.set_secret("token", "t-1");
+        settings::bind_token().unwrap();
         host.add_external_file(MAC, "fontSize = 14\n");
         host.on_fetch(|_| {
             Ok(response(
@@ -900,6 +916,151 @@ mod tests {
         assert_eq!(host.storage().get(REV_KEY), None);
     }
 
+    fn bind_host() -> MockHost {
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "project.read",
+            "project.write",
+            "net:a.example.com",
+            "net:b.example.com",
+            "net:sync.example.com",
+            &format!("fs.read:{MAC}"),
+            &format!("fs.write:{MAC}"),
+        ]);
+        host.set_setting("endpoint", "\"https://a.example.com/config\"");
+        host.set_setting("autoBackup", "true");
+        host.set_setting("autoBackupIntervalMinutes", "1");
+        host.declare_secret("token");
+        host.set_secret("token", "token-a");
+        host.add_external_file(MAC, "fontSize = 14\n");
+        host.on_fetch(|_| Ok(response(404, r#"{"missing":true}"#)));
+        host
+    }
+
+    fn assert_no_requests(host: &MockHost, plugin: &mut ConfigSync, label: &str) {
+        let before = host.requests().len();
+        for id in ["test", "upload", "download", "replace"] {
+            let error = plugin
+                .run_command(id, &host.invocation(), None)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("绑定"), "{label} {id}: {error}");
+            assert!(!error.contains("token-a"), "{label} {id}: {error}");
+            assert!(!error.contains("token-b"), "{label} {id}: {error}");
+        }
+        plugin.handle_events(&[Event::Scheduled], &host.invocation());
+        assert_eq!(host.requests().len(), before, "{label}");
+        for notification in host.notifications() {
+            assert!(!notification.body.contains("token-a"), "{label}");
+            assert!(!notification.body.contains("token-b"), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_legacy_token_is_not_sent_until_it_is_bound() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = bind_host();
+        let mut plugin = ConfigSync;
+        assert_no_requests(&host, &mut plugin, "legacy");
+        assert_eq!(host.storage().get("tokenEndpoint"), None);
+    }
+
+    #[test]
+    fn changing_the_endpoint_stops_requests_until_the_token_is_bound_again() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = bind_host();
+        let mut plugin = ConfigSync;
+        plugin
+            .run_command("bind-token", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(
+            host.storage().get("tokenEndpoint").map(String::as_str),
+            Some("https://a.example.com:443/config")
+        );
+        plugin
+            .run_command("test", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(host.requests().len(), 1);
+        assert!(host.requests()[0].url.starts_with("https://a.example.com/"));
+
+        host.set_setting("endpoint", "\"https://b.example.com/config\"");
+        host.set_secret("token", "token-b");
+        assert_no_requests(&host, &mut plugin, "switched");
+
+        plugin
+            .run_command("bind-token", &host.invocation(), None)
+            .unwrap();
+        plugin
+            .run_command("test", &host.invocation(), None)
+            .unwrap();
+        let requests = host.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].url.starts_with("https://b.example.com/"));
+        assert_eq!(
+            requests[1]
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer token-b")
+        );
+
+        host.set_setting("endpoint", "\"https://a.example.com/config\"");
+        host.set_secret("token", "token-a");
+        let before = host.requests().len();
+        assert_no_requests(&host, &mut plugin, "returned");
+        assert_eq!(host.requests().len(), before);
+
+        plugin
+            .run_command("bind-token", &host.invocation(), None)
+            .unwrap();
+        plugin
+            .run_command("test", &host.invocation(), None)
+            .unwrap();
+        let requests = host.requests();
+        assert!(
+            requests
+                .last()
+                .unwrap()
+                .url
+                .starts_with("https://a.example.com/")
+        );
+        assert_eq!(
+            requests
+                .last()
+                .unwrap()
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer token-a")
+        );
+    }
+
+    #[test]
+    fn scheme_and_port_are_part_of_the_token_binding() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = bind_host();
+        host.set_setting("endpoint", "\"https://sync.example.com/config\"");
+        let mut plugin = ConfigSync;
+        plugin
+            .run_command("bind-token", &host.invocation(), None)
+            .unwrap();
+
+        host.set_setting("endpoint", "\"http://sync.example.com/config\"");
+        assert_no_requests(&host, &mut plugin, "scheme");
+
+        host.set_setting("endpoint", "\"https://sync.example.com:8443/config\"");
+        assert_no_requests(&host, &mut plugin, "port");
+
+        host.set_setting("endpoint", "\"HTTPS://SYNC.EXAMPLE.COM:443/config/\"");
+        plugin
+            .run_command("test", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(host.requests().len(), 1);
+    }
+
     fn automatic_host() -> MockHost {
         let host = MockHost::install().with_capabilities(&[
             "storage",
@@ -915,6 +1076,7 @@ mod tests {
         host.set_setting("autoBackupIntervalMinutes", "1");
         host.declare_secret("token");
         host.set_secret("token", "t-1");
+        settings::bind_token().unwrap();
         host.add_external_file(MAC, "fontSize = 14\n");
         host
     }

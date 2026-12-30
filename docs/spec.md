@@ -46,6 +46,8 @@
 
 `revision` 和 `synced` 与存储键 `target`（URL 或 `ssh://主机:端口`）绑定。目标变化后按首次同步处理。0.1.1 及以前没有 `target`，视为 HTTP 目标。
 
+HTTP 访问令牌另存在 secret `token` 中，并用存储键 `tokenEndpoint` 记录它绑定的规范化地址：协议和主机小写，补上默认端口，去掉末尾 `/`。只有 `token` 已设置且 `tokenEndpoint` 等于当前地址时，才发送带令牌的请求。旧版本留下的令牌不会自动绑定。绑定由命令「配置同步：绑定访问令牌」完成，该命令不发网络请求。
+
 ## 插件管理页面
 
 使用 OpenIDEA 的插件设置能力提供统一配置入口：
@@ -53,12 +55,12 @@
 - **连接方式**：HTTP 或 SSH，默认 HTTP。
 - **云端地址**：HTTP 时必填，HTTP 或 HTTPS，按解析后的协议和主机校验。
 - **SSH 主机、SSH 端口**：SSH 时显示；端口 0 表示使用 SSH 配置。
-- **访问令牌**：仅 HTTP 需要，由用户自行生成的 Bearer 凭证，通过 secrets 保存，不明文回显。
+- **访问令牌**：仅 HTTP 需要，由用户自行生成的 Bearer 凭证，通过 secrets 保存，不明文回显。填写后须绑定到当前地址。
 - **包含项目设置**：默认开启。
 - **自动备份**：默认关闭。
 - **自动备份频率（分钟）**：整数，默认 60，范围 1–1440。
 
-测试连接、上传、下载和强制覆盖都有设置页按钮和命令面板命令。`when` 和 `enumOptions` 要求 `engines.openidea = "^1.21"`。凭证不得写入同步快照、普通设置或错误日志。
+绑定访问令牌、测试连接、上传、下载和强制覆盖都有设置页按钮和命令面板命令。`when` 和 `enumOptions` 要求 `engines.openidea = "^1.21"`。凭证不得写入同步快照、普通设置或错误日志。
 
 ## 认证能力边界
 
@@ -94,7 +96,7 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 
 已完成：
 
-- `cargo test --locked`：30 项测试通过，覆盖 URL、认证、TOML、HTTP 与 SSH 协议、冲突、目标切换、自动备份和文件写回异常。
+- `cargo test --locked`：34 项测试通过，覆盖 URL、认证、令牌绑定、TOML、HTTP 与 SSH 协议、冲突、目标切换、自动备份和文件写回异常。
 - 用 Debian 12 容器里的真实 `sshd` 验证了测试连接、上传、再次上传、覆盖下载、版本冲突、数据截断和锁占用。
 - `cargo fmt --check` 与 `cargo clippy --locked --all-targets -- -D warnings` 通过。
 - `cargo build --locked --release --target wasm32-wasip2` 通过，产物为 `dist/plugin.wasm`。

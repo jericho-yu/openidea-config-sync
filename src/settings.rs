@@ -4,6 +4,7 @@ use url::Url;
 use crate::ssh::Target;
 
 pub const AUTHORIZATION: &str = "Bearer {{secret:token}}";
+const TOKEN_ENDPOINT_KEY: &str = "tokenEndpoint";
 
 /// Where the snapshot is kept.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,12 +39,7 @@ pub fn load() -> Result<Settings, Error> {
         })
     } else {
         let endpoint = validate_endpoint(&host::setting_string("endpoint").unwrap_or_default())?;
-        if !host::secret_is_set("token") {
-            return Err(
-                "先在 设置 › 插件 › 配置同步 里填写访问令牌。令牌由你自己设定，须与服务器上的一致。"
-                    .into(),
-            );
-        }
+        require_bound_token(&endpoint)?;
         Remote::Http(endpoint)
     };
     Ok(Settings {
@@ -54,6 +50,58 @@ pub fn load() -> Result<Settings, Error> {
             "autoBackupIntervalMinutes",
         ))?,
     })
+}
+
+/// Records that the stored token belongs to the current HTTP address. Sends nothing.
+pub fn bind_token() -> Result<(), Error> {
+    if host::setting_string("transport").as_deref() == Some("ssh") {
+        return Err("当前连接方式是 SSH，不需要绑定访问令牌。".into());
+    }
+    let endpoint = validate_endpoint(&host::setting_string("endpoint").unwrap_or_default())?;
+    if !host::secret_is_set("token") {
+        return Err(
+            "先在 设置 › 插件 › 配置同步 里填写访问令牌。令牌由你自己设定，须与服务器上的一致。"
+                .into(),
+        );
+    }
+    host::storage::set(TOKEN_ENDPOINT_KEY, &canonical_endpoint(&endpoint)?)?;
+    Ok(())
+}
+
+fn require_bound_token(endpoint: &str) -> Result<(), Error> {
+    if !host::secret_is_set("token") {
+        return Err(
+            "先在 设置 › 插件 › 配置同步 里填写访问令牌。令牌由你自己设定，须与服务器上的一致。"
+                .into(),
+        );
+    }
+    let bound = host::storage::get(TOKEN_ENDPOINT_KEY)?;
+    if bound.as_deref() != Some(canonical_endpoint(endpoint)?.as_str()) {
+        return Err(
+            "访问令牌还没有绑定到当前云端地址。改地址后请重新填写该地址的令牌，再点「绑定访问令牌到当前地址」。"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Scheme, host and port decide which server receives the token.
+fn canonical_endpoint(value: &str) -> Result<String, Error> {
+    let value = validate_endpoint(value)?;
+    let parsed = Url::parse(&value).map_err(|_| "云端地址不是有效的 URL。")?;
+    let host = match parsed.host().ok_or("云端地址缺少主机名。")? {
+        url::Host::Domain(domain) => domain.to_string(),
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => format!("[{ip}]"),
+    };
+    let port = parsed.port_or_known_default().ok_or("云端地址缺少端口。")?;
+    let path = parsed.path().trim_end_matches('/');
+    let mut canonical = format!("{}://{host}:{port}{path}", parsed.scheme());
+    if let Some(query) = parsed.query() {
+        canonical.push('?');
+        canonical.push_str(query);
+    }
+    Ok(canonical)
 }
 
 fn validate_endpoint(value: &str) -> Result<String, Error> {
@@ -179,6 +227,30 @@ mod tests {
         for value in [-1.0, 22.5, 65536.0, f64::NAN] {
             assert!(ssh_port(Some(value)).is_err(), "accepted {value}");
         }
+    }
+
+    #[test]
+    fn token_binding_normalizes_scheme_host_and_default_port() {
+        assert_eq!(
+            canonical_endpoint("https://Example.com/config").unwrap(),
+            "https://example.com:443/config"
+        );
+        assert_eq!(
+            canonical_endpoint("https://example.com:443/config/").unwrap(),
+            "https://example.com:443/config"
+        );
+        assert_eq!(
+            canonical_endpoint("http://example.com/config").unwrap(),
+            "http://example.com:80/config"
+        );
+        assert_ne!(
+            canonical_endpoint("http://example.com/config").unwrap(),
+            canonical_endpoint("https://example.com/config").unwrap()
+        );
+        assert_ne!(
+            canonical_endpoint("https://example.com/config").unwrap(),
+            canonical_endpoint("https://example.com:8443/config").unwrap()
+        );
     }
 
     #[test]
