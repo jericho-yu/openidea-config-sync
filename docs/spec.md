@@ -116,6 +116,15 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 
 市场 PR 合并后，新版本预计在一小时内进入 OpenIDEA 默认插件市场。
 
+### 0.2.1（2026-12-30）
+
+- HTTP 访问令牌绑定到规范化后的云端地址。未绑定前，测试连接、上传、下载和自动备份都不发请求。发布提交为 `8c44d48`，标签为 `v0.2.1`。
+- 发布前 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（34 项）和 `openidea-plugin check` 均通过。
+- 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.2.1.oiplugin`，SHA-256 为 `ce332b1c5b5440a7fc484f3a8721ccdbdfef81da12a779736db0f29ed4aa7c7d`。
+- [GitHub Release v0.2.1](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.2.1) 已发布，远端安装包 SHA-256 与本地一致。v0.2.0 的 Release 说明已注明被 0.2.1 取代。
+- 官方注册脚本的 18 项测试和 PR 所有权校验已通过。下载、签名和索引生成检查由 PR 的官方 CI 执行。
+- 已更新 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，改为登记 0.2.1，不登记 0.2.0。更新后 PR 可合并，官方 `registry` 检查正在排队，审查状态仍为要求修改。
+
 ### 0.2.0（2026-12-29）
 
 - 新增 SSH 密钥连接方式、可选权限 `process:ssh`、设置页按钮、「测试连接」命令和填写说明；`engines.openidea` 改为 `^1.21`。发布提交为 `4c8607c`，标签为 `v0.2.0`。
@@ -123,7 +132,7 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 - 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.2.0.oiplugin`，SHA-256 为 `327a86bb594b75e34d38aef4f3a104b1e7af1bb5854587cb6b643bf8254f602f`。
 - [GitHub Release v0.2.0](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.2.0) 已发布，远端安装包 SHA-256 与本地一致。
 - 官方注册脚本的 18 项测试和 PR 所有权校验已通过。下载、签名和索引生成检查由 PR 的官方 CI 执行。
-- 已提交 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，追加 0.2.0 并保留旧版本。提交时 PR 可合并，官方 `registry` 检查正在排队。
+- 已提交 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，追加 0.2.0 并保留旧版本。官方 `registry` 检查通过。维护者要求把访问令牌绑定到云端地址，因此 0.2.0 未进入市场，由 0.2.1 取代。
 
 ### 0.1.1（2026-12-20）
 
