@@ -1,6 +1,6 @@
 [package]
 name = "openidea-config-sync"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Upload OpenIDEA user settings to a cloud endpoint and pull them back."
 license = "MIT"
