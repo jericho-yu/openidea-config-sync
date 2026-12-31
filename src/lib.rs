@@ -1,12 +1,14 @@
 mod sensitive;
 mod settings;
 mod ssh;
+mod token_dialog;
 
 use std::collections::BTreeMap;
 
 use openidea_plugin::{
     Error, Event, HttpRequest, Invocation, NotificationLevel, Plugin, Project, host,
     register_plugin,
+    views::{View, ViewEvent, Viewport, Views},
 };
 use settings::Remote;
 
@@ -29,7 +31,9 @@ const AUTO_ELAPSED_KEY: &str = "autoBackupElapsedMinutes";
 const AUTO_ERROR_KEY: &str = "autoBackupError";
 
 #[derive(Default)]
-struct ConfigSync;
+struct ConfigSync {
+    token_dialog_target: Option<String>,
+}
 
 impl Plugin for ConfigSync {
     fn run_command(
@@ -43,7 +47,7 @@ impl Plugin for ConfigSync {
             "download" => download(ctx, false),
             "replace" => download(ctx, true),
             "test" => test_connection(),
-            "bind-token" => bind_token(),
+            "set-token" => token_dialog::open(&mut self.token_dialog_target).map(|()| None),
             _ => Err(format!("未知命令 {id}").into()),
         }
     }
@@ -60,7 +64,21 @@ impl Plugin for ConfigSync {
     }
 }
 
-register_plugin!(ConfigSync);
+impl Views for ConfigSync {
+    // The only view is a web page of the package, which the host loads itself.
+    fn render(&mut self, view: &str, _: Option<Viewport>, _: &Invocation) -> Result<View, Error> {
+        Err(Error::NotFound(view.to_string()))
+    }
+
+    fn handle(&mut self, view: &str, event: ViewEvent, _: &Invocation) -> Result<(), Error> {
+        if view == token_dialog::VIEW {
+            token_dialog::handle(&mut self.token_dialog_target, event)?;
+        }
+        Ok(())
+    }
+}
+
+register_plugin!(ConfigSync, views);
 
 /// What the cloud holds.
 #[derive(Debug)]
@@ -97,16 +115,6 @@ fn upload(ctx: &Invocation) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
-fn bind_token() -> Result<Option<String>, Error> {
-    settings::bind_token()?;
-    host::notify(
-        NotificationLevel::Info,
-        "配置同步",
-        "访问令牌已绑定到当前云端地址。",
-    );
-    Ok(None)
-}
-
 fn test_connection() -> Result<Option<String>, Error> {
     let _task = host::begin_task("正在测试连接", false);
     let config = settings::load()?;
@@ -123,11 +131,11 @@ fn test_connection() -> Result<Option<String>, Error> {
 }
 
 fn fetch(remote: &Remote) -> Result<Option<Snapshot>, Error> {
-    let endpoint = match remote {
+    let target = match remote {
         Remote::Ssh(target) => return ssh::fetch(target),
-        Remote::Http(endpoint) => endpoint,
+        Remote::Http(target) => target,
     };
-    let request = HttpRequest::get(endpoint).header("authorization", settings::AUTHORIZATION);
+    let request = HttpRequest::get(target.url()).header("authorization", &target.authorization()?);
     let Some(response) = send(request)? else {
         return Ok(None);
     };
@@ -140,19 +148,26 @@ fn fetch(remote: &Remote) -> Result<Option<Snapshot>, Error> {
 
 fn push(remote: &Remote, files: &BTreeMap<String, String>) -> Result<u64, Error> {
     let base = stored_revision(remote)?;
-    let endpoint = match remote {
+    let target = match remote {
         Remote::Ssh(target) => return ssh::push(target, base, files),
-        Remote::Http(endpoint) => endpoint,
+        Remote::Http(target) => target,
     };
+    let authorization = target.authorization()?;
     let body = serde_json::json!({ "revision": base, "files": files });
-    let request = HttpRequest::post(
-        endpoint,
-        serde_json::to_vec(&body).map_err(|e| e.to_string())?,
-    )
-    .header("authorization", settings::AUTHORIZATION)
-    .header("content-type", "application/json");
+    let request = HttpRequest::post(target.url(), request_body(&body)?)
+        .header("authorization", &authorization)
+        .header("content-type", "application/json");
     let response = send(request)?.ok_or(NOT_AN_ENDPOINT)?;
     revision_of(&json(&response.body)?)
+}
+
+/// Since plugin API 1.23 the host fills `{{secret:…}}` in request bodies too. Settings may
+/// come from another server, so the placeholder is escaped as JSON: the server reads the same
+/// text, and the host never puts another address's token into the body.
+fn request_body(body: &serde_json::Value) -> Result<Vec<u8>, Error> {
+    let text = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    // `{{` can only occur inside a JSON string.
+    Ok(text.replace("{{secret:", "{\\u007bsecret:").into_bytes())
 }
 
 fn automatic_backup(ctx: &Invocation) -> Result<(), Error> {
@@ -461,6 +476,7 @@ mod tests {
     use openidea_plugin::mock::MockHost;
 
     use super::*;
+    use crate::settings::HttpTarget;
 
     const MAC: &str = GLOBAL_CANDIDATES[0];
     static HOST_LOCK: Mutex<()> = Mutex::new(());
@@ -478,9 +494,7 @@ mod tests {
             &format!("fs.write:{MAC}"),
         ]);
         host.set_setting("endpoint", "\"https://sync.example.com/v1/config\"");
-        host.declare_secret("token");
-        host.set_secret("token", "t-1");
-        settings::bind_token().unwrap();
+        store_token(&host, "https://sync.example.com/v1/config", "t-1");
         host.add_external_file(MAC, "fontSize = 14\npassword = \"hunter2\"\n");
         host.add_file(PROJECT_REL, "theme = \"dark\"\ntoken = \"abc\"\n");
 
@@ -519,7 +533,7 @@ mod tests {
             ))
         });
 
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         plugin
             .run_command("upload", &host.invocation(), None)
             .unwrap();
@@ -585,16 +599,12 @@ mod tests {
     fn settings_require_a_bearer_token() {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let host = MockHost::install().with_capabilities(&["secrets", "storage"]);
-        host.declare_secret("token");
         host.set_setting("endpoint", "\"https://sync.example.com/config\"");
         host.set_setting("autoBackup", "true");
         host.set_setting("autoBackupIntervalMinutes", "1");
         let error = settings::load().unwrap_err().to_string();
         assert!(error.contains("访问令牌"));
-        host.set_secret("token", "t-1");
-        let unbound = settings::load().unwrap_err().to_string();
-        assert!(unbound.contains("绑定"), "{unbound}");
-        settings::bind_token().unwrap();
+        store_token(&host, "https://sync.example.com/config", "t-1");
         let config = settings::load().unwrap();
         assert!(config.auto_backup);
         assert_eq!(config.auto_backup_interval_minutes, 1);
@@ -611,7 +621,7 @@ mod tests {
             let revision = body["revision"].as_u64().unwrap() + 1;
             Ok(response(200, &format!(r#"{{"revision":{revision}}}"#)))
         });
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         let events = [Event::Scheduled];
 
         plugin.handle_events(&events, &host.invocation());
@@ -644,7 +654,7 @@ mod tests {
             let revision = body["revision"].as_u64().unwrap() + 1;
             Ok(response(200, &format!(r#"{{"revision":{revision}}}"#)))
         });
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         plugin
             .run_command("upload", &host.invocation(), None)
             .unwrap();
@@ -666,7 +676,7 @@ mod tests {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let host = automatic_host();
         host.on_fetch(|_| Ok(response(409, r#"{"token":"do-not-leak"}"#)));
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         let events = [Event::Scheduled];
         plugin.handle_events(&events, &host.invocation());
         plugin.handle_events(&events, &host.invocation());
@@ -720,7 +730,7 @@ mod tests {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let host = automatic_host();
         host.add_external_file(MAC, "password = \"local-parse-secret");
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         let error = plugin
             .run_command("upload", &host.invocation(), None)
             .unwrap_err()
@@ -765,9 +775,7 @@ mod tests {
             &format!("fs.read:{MAC}"),
         ]);
         host.set_setting("endpoint", "\"https://sync.example.com/config\"");
-        host.declare_secret("token");
-        host.set_secret("token", "t-1");
-        settings::bind_token().unwrap();
+        store_token(&host, "https://sync.example.com/config", "t-1");
         host.add_external_file(MAC, "fontSize = 14\n");
         host.on_fetch(|_| {
             Ok(response(
@@ -775,7 +783,7 @@ mod tests {
                 r#"{"revision":7,"files":{"global/settings.toml":"fontSize = 18\n"}}"#,
             ))
         });
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         assert!(
             plugin
                 .run_command("replace", &host.invocation(), None)
@@ -840,7 +848,7 @@ mod tests {
     fn ssh_uploads_conflicts_and_replaces_without_a_token() {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let (host, file) = ssh_host();
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         let mut run = |id: &str| plugin.run_command(id, &host.invocation(), None);
 
         run("test").unwrap();
@@ -866,7 +874,7 @@ mod tests {
         host.on_process("ssh", |_, _| {
             Ok(output(255, "", "Permission denied (publickey,password)."))
         });
-        let error = ConfigSync
+        let error = ConfigSync::default()
             .run_command("upload", &host.invocation(), None)
             .unwrap_err()
             .to_string();
@@ -878,7 +886,7 @@ mod tests {
     fn automatic_backup_runs_over_ssh() {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let (host, file) = ssh_host();
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         plugin.handle_events(&[Event::Scheduled], &host.invocation());
         plugin.handle_events(&[Event::Scheduled], &host.invocation());
         assert_eq!(host.process_runs().len(), 1);
@@ -891,9 +899,9 @@ mod tests {
         let (host, _) = ssh_host();
         // State left by 0.1.1, which only spoke HTTP and stored no target.
         host::storage::set(REV_KEY, "7").unwrap();
-        let http = Remote::Http("https://sync.example.com/config".into());
+        let http = Remote::Http(HttpTarget::new("https://sync.example.com/config").unwrap());
         assert_eq!(stored_revision(&http).unwrap(), 7);
-        ConfigSync
+        ConfigSync::default()
             .run_command("upload", &host.invocation(), None)
             .unwrap();
         assert_eq!(host.storage().get(REV_KEY).map(String::as_str), Some("1"));
@@ -905,7 +913,7 @@ mod tests {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let host = automatic_host();
         host.on_fetch(|_| Ok(response(200, "<!doctype html>")));
-        let mut plugin = ConfigSync;
+        let mut plugin = ConfigSync::default();
         for id in ["test", "upload", "replace"] {
             let error = plugin
                 .run_command(id, &host.invocation(), None)
@@ -916,7 +924,22 @@ mod tests {
         assert_eq!(host.storage().get(REV_KEY), None);
     }
 
-    fn bind_host() -> MockHost {
+    const A: &str = "https://a.example.com/config";
+    const B: &str = "https://b.example.com/config";
+
+    fn secret_of(url: &str) -> String {
+        HttpTarget::new(url).unwrap().secret().to_string()
+    }
+
+    fn store_token(host: &MockHost, url: &str, token: &str) {
+        host.set_secret(&secret_of(url), token);
+    }
+
+    fn use_endpoint(host: &MockHost, url: &str) {
+        host.set_setting("endpoint", &serde_json::json!(url).to_string());
+    }
+
+    fn token_host() -> MockHost {
         let host = MockHost::install().with_capabilities(&[
             "storage",
             "secrets",
@@ -924,18 +947,87 @@ mod tests {
             "project.write",
             "net:a.example.com",
             "net:b.example.com",
-            "net:sync.example.com",
             &format!("fs.read:{MAC}"),
             &format!("fs.write:{MAC}"),
         ]);
-        host.set_setting("endpoint", "\"https://a.example.com/config\"");
+        use_endpoint(&host, A);
         host.set_setting("autoBackup", "true");
         host.set_setting("autoBackupIntervalMinutes", "1");
-        host.declare_secret("token");
-        host.set_secret("token", "token-a");
+        host.declare_secret(&secret_of(A));
+        host.declare_secret(&secret_of(B));
         host.add_external_file(MAC, "fontSize = 14\n");
-        host.on_fetch(|_| Ok(response(404, r#"{"missing":true}"#)));
+        host.on_fetch(|_| {
+            Ok(response(
+                200,
+                r#"{"revision":1,"files":{"global/settings.toml":"fontSize = 14\n"}}"#,
+            ))
+        });
         host
+    }
+
+    fn dialog(host: &MockHost, plugin: &mut ConfigSync, text: String) -> serde_json::Value {
+        let before = host.view_messages().len();
+        plugin
+            .handle(
+                token_dialog::VIEW,
+                ViewEvent::Message(text),
+                &host.invocation(),
+            )
+            .unwrap();
+        let messages = host.view_messages();
+        assert_eq!(messages.len(), before + 1);
+        assert_eq!(messages[before].0, token_dialog::VIEW);
+        serde_json::from_str(&messages[before].1).unwrap()
+    }
+
+    fn open_dialog(host: &MockHost, plugin: &mut ConfigSync) -> serde_json::Value {
+        plugin
+            .run_command("set-token", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(host.revealed_views().last().unwrap(), token_dialog::VIEW);
+        dialog(host, plugin, r#"{"type":"load"}"#.into())
+    }
+
+    fn close_dialog(host: &MockHost, plugin: &mut ConfigSync) {
+        let closed = ViewEvent::Other {
+            kind: "closed".into(),
+            data: "{}".into(),
+        };
+        plugin
+            .handle(token_dialog::VIEW, closed, &host.invocation())
+            .unwrap();
+    }
+
+    fn save(
+        host: &MockHost,
+        plugin: &mut ConfigSync,
+        shown: &serde_json::Value,
+        token: &str,
+    ) -> serde_json::Value {
+        let message =
+            serde_json::json!({ "type": "save", "target": shown["target"], "token": token });
+        dialog(host, plugin, message.to_string())
+    }
+
+    fn enter_token(host: &MockHost, plugin: &mut ConfigSync, token: &str) {
+        let before = host.requests().len();
+        let shown = open_dialog(host, plugin);
+        assert_eq!(save(host, plugin, &shown, token)["type"], "saved");
+        close_dialog(host, plugin);
+        assert_eq!(host.requests().len(), before, "saving sends nothing");
+    }
+
+    fn assert_nothing_leaked(host: &MockHost) {
+        let mut seen = format!("{:?}", host.storage());
+        for notification in host.notifications() {
+            seen.push_str(&notification.body);
+        }
+        for (_, message) in host.view_messages() {
+            seen.push_str(&message);
+        }
+        for token in ["token-a", "token-b"] {
+            assert!(!seen.contains(token), "{seen}");
+        }
     }
 
     fn assert_no_requests(host: &MockHost, plugin: &mut ConfigSync, label: &str) {
@@ -945,120 +1037,186 @@ mod tests {
                 .run_command(id, &host.invocation(), None)
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains("绑定"), "{label} {id}: {error}");
-            assert!(!error.contains("token-a"), "{label} {id}: {error}");
-            assert!(!error.contains("token-b"), "{label} {id}: {error}");
+            assert!(error.contains("还没有访问令牌"), "{label} {id}: {error}");
+            assert!(!error.contains("token-a") && !error.contains("token-b"));
         }
         plugin.handle_events(&[Event::Scheduled], &host.invocation());
         assert_eq!(host.requests().len(), before, "{label}");
-        for notification in host.notifications() {
-            assert!(!notification.body.contains("token-a"), "{label}");
-            assert!(!notification.body.contains("token-b"), "{label}");
+        assert_nothing_leaked(host);
+    }
+
+    /// Runs every HTTP operation and checks that each one carried only this token.
+    fn assert_sends_only(host: &MockHost, plugin: &mut ConfigSync, url: &str, token: &str) {
+        let before = host.requests().len();
+        for id in ["test", "upload", "download", "replace"] {
+            plugin.run_command(id, &host.invocation(), None).unwrap();
         }
+        host.add_external_file(MAC, "fontSize = 18\n");
+        plugin.handle_events(&[Event::Scheduled], &host.invocation());
+        let requests = host.requests();
+        assert_eq!(requests.len(), before + 5, "{url}");
+        for request in &requests[before..] {
+            assert_eq!(request.url, url);
+            let header = request
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .map(|(_, value)| value.clone());
+            assert_eq!(
+                header,
+                Some(format!("Bearer {token}")),
+                "{}",
+                request.method
+            );
+        }
+        assert_nothing_leaked(host);
     }
 
     #[test]
-    fn a_legacy_token_is_not_sent_until_it_is_bound() {
+    fn the_legacy_shared_token_is_ignored() {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let host = bind_host();
-        let mut plugin = ConfigSync;
-        assert_no_requests(&host, &mut plugin, "legacy");
-        assert_eq!(host.storage().get("tokenEndpoint"), None);
-    }
-
-    #[test]
-    fn changing_the_endpoint_stops_requests_until_the_token_is_bound_again() {
-        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let host = bind_host();
-        let mut plugin = ConfigSync;
-        plugin
-            .run_command("bind-token", &host.invocation(), None)
-            .unwrap();
-        assert_eq!(
-            host.storage().get("tokenEndpoint").map(String::as_str),
-            Some("https://a.example.com:443/config")
-        );
-        plugin
-            .run_command("test", &host.invocation(), None)
-            .unwrap();
-        assert_eq!(host.requests().len(), 1);
-        assert!(host.requests()[0].url.starts_with("https://a.example.com/"));
-
-        host.set_setting("endpoint", "\"https://b.example.com/config\"");
+        let host = token_host();
+        let mut plugin = ConfigSync::default();
         host.set_secret("token", "token-b");
+        assert_no_requests(&host, &mut plugin, "legacy");
+        // Left by 0.2.1, which bound the shared token to an address.
+        host::storage::set("tokenEndpoint", "https://a.example.com:443/config").unwrap();
+        assert_no_requests(&host, &mut plugin, "legacy binding");
+
+        enter_token(&host, &mut plugin, "token-a");
+        assert_sends_only(&host, &mut plugin, A, "token-a");
+        assert!(host::secret_is_set("token"));
+        assert!(host.storage().contains_key("tokenEndpoint"));
+    }
+
+    #[test]
+    fn returning_without_saving_the_other_token_keeps_the_first() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = token_host();
+        let mut plugin = ConfigSync::default();
+        enter_token(&host, &mut plugin, "token-a");
+
+        use_endpoint(&host, B);
+        host.set_secret("token", "token-b");
+        let shown = open_dialog(&host, &mut plugin);
+        assert_eq!(shown["stored"], false);
+        close_dialog(&host, &mut plugin);
+        assert!(!host::secret_is_set(&secret_of(B)));
         assert_no_requests(&host, &mut plugin, "switched");
 
-        plugin
-            .run_command("bind-token", &host.invocation(), None)
-            .unwrap();
-        plugin
-            .run_command("test", &host.invocation(), None)
-            .unwrap();
-        let requests = host.requests();
-        assert_eq!(requests.len(), 2);
-        assert!(requests[1].url.starts_with("https://b.example.com/"));
-        assert_eq!(
-            requests[1]
-                .headers
-                .iter()
-                .find(|(name, _)| name == "authorization")
-                .map(|(_, value)| value.as_str()),
-            Some("Bearer token-b")
-        );
+        use_endpoint(&host, A);
+        assert_sends_only(&host, &mut plugin, A, "token-a");
+    }
 
-        host.set_setting("endpoint", "\"https://a.example.com/config\"");
-        host.set_secret("token", "token-a");
+    #[test]
+    fn each_endpoint_receives_only_its_own_token() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = token_host();
+        let mut plugin = ConfigSync::default();
+        enter_token(&host, &mut plugin, "token-a");
+        use_endpoint(&host, B);
+        enter_token(&host, &mut plugin, "token-b");
+        assert_sends_only(&host, &mut plugin, B, "token-b");
+        use_endpoint(&host, A);
+        assert_sends_only(&host, &mut plugin, A, "token-a");
+
+        let loaded = settings::load().unwrap().remote;
+        host::secret_delete(&secret_of(A)).unwrap();
+        assert_no_requests(&host, &mut plugin, "removed");
+        // Removed between loading and sending.
         let before = host.requests().len();
-        assert_no_requests(&host, &mut plugin, "returned");
+        assert!(fetch(&loaded).is_err());
+        assert!(push(&loaded, &BTreeMap::new()).is_err());
         assert_eq!(host.requests().len(), before);
+    }
 
-        plugin
-            .run_command("bind-token", &host.invocation(), None)
-            .unwrap();
-        plugin
-            .run_command("test", &host.invocation(), None)
-            .unwrap();
-        let requests = host.requests();
-        assert!(
-            requests
-                .last()
-                .unwrap()
-                .url
-                .starts_with("https://a.example.com/")
-        );
-        assert_eq!(
-            requests
-                .last()
-                .unwrap()
-                .headers
-                .iter()
-                .find(|(name, _)| name == "authorization")
-                .map(|(_, value)| value.as_str()),
-            Some("Bearer token-a")
+    #[test]
+    fn scheme_and_port_select_the_token() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = token_host();
+        let mut plugin = ConfigSync::default();
+        enter_token(&host, &mut plugin, "token-a");
+        use_endpoint(&host, "http://a.example.com/config");
+        assert_no_requests(&host, &mut plugin, "scheme");
+        use_endpoint(&host, "https://a.example.com:8443/config");
+        assert_no_requests(&host, &mut plugin, "port");
+        use_endpoint(&host, "HTTPS://A.EXAMPLE.COM:443/config/");
+        assert_sends_only(
+            &host,
+            &mut plugin,
+            "HTTPS://A.EXAMPLE.COM:443/config",
+            "token-a",
         );
     }
 
     #[test]
-    fn scheme_and_port_are_part_of_the_token_binding() {
+    fn a_token_is_not_saved_when_the_target_changed() {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let host = bind_host();
-        host.set_setting("endpoint", "\"https://sync.example.com/config\"");
-        let mut plugin = ConfigSync;
-        plugin
-            .run_command("bind-token", &host.invocation(), None)
+        let host = token_host();
+        let mut plugin = ConfigSync::default();
+        let shown = open_dialog(&host, &mut plugin);
+        assert_eq!(shown["target"], "https://a.example.com:443/config");
+
+        use_endpoint(&host, B);
+        assert_eq!(save(&host, &mut plugin, &shown, "token-a")["type"], "error");
+        // The host dropped the idle instance meanwhile.
+        let mut fresh = ConfigSync::default();
+        assert_eq!(save(&host, &mut fresh, &shown, "token-a")["type"], "error");
+        let reloaded = dialog(&host, &mut plugin, r#"{"type":"load"}"#.into());
+        assert_eq!(reloaded["type"], "unavailable");
+
+        use_endpoint(&host, A);
+        host.set_setting("transport", "\"ssh\"");
+        assert_eq!(save(&host, &mut plugin, &shown, "token-a")["type"], "error");
+        assert!(
+            plugin
+                .run_command("set-token", &host.invocation(), None)
+                .is_err()
+        );
+        assert!(!host::secret_is_set(&secret_of(A)));
+        assert!(!host::secret_is_set(&secret_of(B)));
+        assert_nothing_leaked(&host);
+    }
+
+    #[test]
+    fn invalid_tokens_and_failed_writes_are_reported_without_the_token() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = token_host();
+        let mut plugin = ConfigSync::default();
+        let shown = open_dialog(&host, &mut plugin);
+        for token in ["", "   ", "token-a\r\nx: 1", "token-a令牌"] {
+            assert_eq!(save(&host, &mut plugin, &shown, token)["type"], "error");
+        }
+        assert_eq!(
+            dialog(&host, &mut plugin, r#"{"token":"token-a""#.into())["type"],
+            "error"
+        );
+        assert!(!host::secret_is_set(&secret_of(A)));
+
+        // The mock refuses entries it was not told about.
+        use_endpoint(&host, "https://c.example.com/config");
+        let shown = open_dialog(&host, &mut plugin);
+        let reply = save(&host, &mut plugin, &shown, "token-a");
+        assert!(reply["message"].as_str().unwrap().contains("保存失败"));
+        assert!(host.notifications().is_empty());
+        assert_nothing_leaked(&host);
+    }
+
+    #[test]
+    fn placeholders_in_settings_do_not_pull_tokens_into_the_body() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = token_host();
+        store_token(&host, A, "token-a");
+        store_token(&host, B, "token-b");
+        let text = "note = '{{{secret:NAME}}'\n".replace("NAME", &secret_of(B));
+        host.add_external_file(MAC, &text);
+        ConfigSync::default()
+            .run_command("upload", &host.invocation(), None)
             .unwrap();
-
-        host.set_setting("endpoint", "\"http://sync.example.com/config\"");
-        assert_no_requests(&host, &mut plugin, "scheme");
-
-        host.set_setting("endpoint", "\"https://sync.example.com:8443/config\"");
-        assert_no_requests(&host, &mut plugin, "port");
-
-        host.set_setting("endpoint", "\"HTTPS://SYNC.EXAMPLE.COM:443/config/\"");
-        plugin
-            .run_command("test", &host.invocation(), None)
-            .unwrap();
-        assert_eq!(host.requests().len(), 1);
+        let body = host.requests()[0].body.clone().unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("token-b"));
+        let document: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(document["files"][GLOBAL_KEY], text);
     }
 
     fn automatic_host() -> MockHost {
@@ -1074,9 +1232,7 @@ mod tests {
         host.set_setting("endpoint", "\"https://sync.example.com/config\"");
         host.set_setting("autoBackup", "true");
         host.set_setting("autoBackupIntervalMinutes", "1");
-        host.declare_secret("token");
-        host.set_secret("token", "t-1");
-        settings::bind_token().unwrap();
+        store_token(&host, "https://sync.example.com/config", "t-1");
         host.add_external_file(MAC, "fontSize = 14\n");
         host
     }

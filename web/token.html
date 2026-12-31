@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>设置当前地址的访问令牌</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 20px;
+    color: var(--openidea-fg, CanvasText);
+    font-family: var(--openidea-font-ui, system-ui, sans-serif);
+    font-size: var(--openidea-font-size, 13px);
+    line-height: 1.5;
+  }
+  p { margin: 0; }
+  .label { display: block; margin-bottom: 4px; color: var(--openidea-fg-strong, inherit); font-weight: 600; }
+  .mono { font-family: var(--openidea-font-mono, ui-monospace, monospace); overflow-wrap: anywhere; user-select: text; }
+  .hint { color: var(--openidea-fg-muted, GrayText); }
+  #entry { font-size: 0.9em; }
+  #warning { color: var(--openidea-warning, #b26a00); }
+  #error { color: var(--openidea-danger, #c62828); }
+  input {
+    width: 100%;
+    height: var(--openidea-h-field, 28px);
+    padding: 0 8px;
+    font: inherit;
+    color: inherit;
+    background: var(--openidea-bg-field, var(--openidea-bg-input, Field));
+    border: 1px solid var(--openidea-border-button, var(--openidea-border, GrayText));
+    border-radius: var(--openidea-radius-control, 4px);
+  }
+  input:focus, button:focus-visible { outline: 2px solid var(--openidea-focus-ring, Highlight); outline-offset: 0; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; }
+  button {
+    min-width: 72px;
+    height: var(--openidea-h-button, 28px);
+    padding: 0 14px;
+    font: inherit;
+    color: inherit;
+    background: var(--openidea-bg-button, ButtonFace);
+    border: 1px solid var(--openidea-border-button, var(--openidea-border, GrayText));
+    border-radius: var(--openidea-radius-control, 4px);
+  }
+  #save {
+    color: var(--openidea-fg-button-primary, var(--openidea-fg-on-accent, #fff));
+    background: var(--openidea-bg-button-primary, var(--openidea-accent, #3574f0));
+    border-color: transparent;
+  }
+  #save:hover:not(:disabled) { background: var(--openidea-bg-button-primary-hover, var(--openidea-accent, #3574f0)); }
+  button:disabled { opacity: 0.5; }
+</style>
+</head>
+<body>
+  <div>
+    <span class="label">令牌只发给这个地址</span>
+    <p id="target" class="mono">正在读取云端地址…</p>
+    <p id="warning" hidden>这个地址使用 HTTP，令牌和设置快照会明文传输。</p>
+  </div>
+  <div>
+    <label class="label" for="token">访问令牌</label>
+    <input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus>
+    <p id="status" class="hint" hidden></p>
+  </div>
+  <p id="error" role="alert" hidden></p>
+  <p class="hint">
+    保存时令牌会经过插件一次，交给 OpenIDEA 的凭证存储保管，之后插件读不到它。
+    如果当前打开的是远程项目，插件运行在项目所在的服务器上，令牌保存时会经过那台服务器。
+  </p>
+  <p class="hint" id="entry-row" hidden>凭证条目：<span id="entry" class="mono"></span></p>
+  <div class="actions">
+    <button id="cancel" type="button">取消</button>
+    <button id="save" type="button" disabled>保存</button>
+  </div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const input = $("token");
+  const save = $("save");
+  let target = null;
+  let busy = false;
+  let timer = null;
+
+  const send = (message) => openidea.postMessage(JSON.stringify(message));
+  const show = (id, text) => { $(id).textContent = text; $(id).hidden = !text; };
+  const refresh = () => { save.disabled = busy || !target || !input.value.trim(); };
+  const close = () => { input.value = ""; openidea.dialog.close(); };
+  const wait = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      busy = false;
+      show("error", "插件没有响应，请重试。");
+      refresh();
+    }, 10000);
+  };
+
+  const submit = () => {
+    if (save.disabled) return;
+    busy = true;
+    show("error", "");
+    refresh();
+    wait();
+    send({ type: "save", target, token: input.value });
+    input.value = "";
+  };
+
+  openidea.onMessage((text) => {
+    let message;
+    try { message = JSON.parse(text); } catch { return; }
+    clearTimeout(timer);
+    busy = false;
+    if (message.type === "target" && !target) {
+      target = message.target;
+      $("target").textContent = target;
+      $("warning").hidden = !target.startsWith("http:");
+      $("entry").textContent = message.entry;
+      $("entry-row").hidden = false;
+      show("status", message.stored ? "这个地址已有令牌，保存后会替换它。" : "这个地址还没有令牌。");
+      show("error", "");
+    } else if (message.type === "unavailable") {
+      target = null;
+      input.value = "";
+      input.disabled = true;
+      $("target").textContent = "无法设置";
+      show("error", message.message);
+    } else if (message.type === "saved") {
+      close();
+    } else if (message.type === "error") {
+      show("error", message.message);
+      input.focus();
+    }
+    refresh();
+  });
+
+  input.addEventListener("input", refresh);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing && !event.repeat) {
+      event.preventDefault();
+      submit();
+    }
+  });
+  save.addEventListener("click", submit);
+  $("cancel").addEventListener("click", close);
+  wait();
+  send({ type: "load" });
+</script>
+</body>
+</html>

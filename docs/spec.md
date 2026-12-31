@@ -18,7 +18,7 @@
 - 同步全局 `settings.toml`，以及可选的当前项目 `.openidea/settings.toml`；增加其他用户数据时需要同步扩展权限声明。
 - 传输方式为 HTTP（默认）或 SSH 密钥，对应设置 `transport`。
 - 服务器由用户自行部署，不需要安装 OpenIDEA 或插件。HTTP 方式需要实现兼容的 GET/POST 动态快照 API 和持久化存储。
-- HTTP 使用 Bearer 访问令牌认证，令牌由 OpenIDEA secrets 和系统钥匙串保管；网络与 TLS 验证由宿主提供。
+- HTTP 使用 Bearer 访问令牌认证，每个云端地址单独保存一个令牌，由 OpenIDEA secrets 和系统钥匙串保管；网络与 TLS 验证由宿主提供。
 - 云端地址支持 HTTP 和 HTTPS。拒绝缺失主机、非 HTTP(S) 协议和 URL userinfo。HTTP 上访问令牌和快照明文传输；保存地址时宿主会说明连接不加密，拒绝是默认选项。主机尚未允许时，自动备份等无人值守调用会被直接拒绝，不会弹窗。
 - HTTP 错误提示不包含响应正文，避免泄露敏感值。
 
@@ -46,7 +46,18 @@
 
 `revision` 和 `synced` 与存储键 `target`（URL 或 `ssh://主机:端口`）绑定。目标变化后按首次同步处理。0.1.1 及以前没有 `target`，视为 HTTP 目标。
 
-HTTP 访问令牌另存在 secret `token` 中，并用存储键 `tokenEndpoint` 记录它绑定的规范化地址：协议和主机小写，补上默认端口，去掉末尾 `/`。只有 `token` 已设置且 `tokenEndpoint` 等于当前地址时，才发送带令牌的请求。旧版本留下的令牌不会自动绑定。绑定由命令「配置同步：绑定访问令牌」完成，该命令不发网络请求。
+`target` 保持原有形式，不受下面的凭证命名影响。
+
+### 按地址隔离的 HTTP 令牌
+
+- 令牌存在宿主凭证组 `http-token`（`[[contributes.secretGroups]]`，插件 API 1.26）。条目名为规范化地址的 SHA-256 小写十六进制，共 64 个字符。
+- 规范化地址：协议和主机小写，补上默认端口，去掉路径末尾 `/`，保留路径和查询串。
+- `HttpTarget` 在构造时由同一地址派生请求 URL 和凭证名，构造后不可修改。GET 和 POST 都只使用 `Bearer {{secret:http-token/<条目名>}}`。加载设置和构造请求时都会检查该条目，缺失则不发请求，覆盖测试连接、上传、下载、强制覆盖和自动备份。
+- 0.2.1 及以前的共用 secret `token` 和存储键 `tokenEndpoint` 完全忽略：不读取、不迁移、不回退、不删除。升级后用户需为具体地址重新填写。
+- 宿主自 API 1.23 起也会替换请求体中的 `{{secret:…}}`。POST 正文把该前缀写成 JSON 转义 `{\u007bsecret:`，服务端解析结果不变，设置内容无法借此带出其他地址或旧版的令牌。
+- 录入使用沙箱对话框 `token-entry`（`web/token.html`、`src/token_dialog.rs`），显示规范化地址和密码框。保存时重新读取当前设置；地址变化、切到 SSH、空值、非法字符或取消都不写入。保存只调用 `host::secret_set`，不发网络请求。校验依据是页面显示的地址，因此宿主回收空闲实例后依然成立。
+- 设置页的全局层按钮不看项目覆盖，而对话框事件使用项目生效值。两者不一致时对话框拒绝录入并提示。
+- 明文只在保存时经过插件一次，不回填、不记录，宿主写入错误和消息解析错误都换成固定提示。SDK 无法判断是否运行在远程项目中，所以对话框始终提示远程项目下保存会经过项目服务器。
 
 ## 插件管理页面
 
@@ -55,20 +66,20 @@ HTTP 访问令牌另存在 secret `token` 中，并用存储键 `tokenEndpoint` 
 - **连接方式**：HTTP 或 SSH，默认 HTTP。
 - **云端地址**：HTTP 时必填，HTTP 或 HTTPS，按解析后的协议和主机校验。
 - **SSH 主机、SSH 端口**：SSH 时显示；端口 0 表示使用 SSH 配置。
-- **访问令牌**：仅 HTTP 需要，由用户自行生成的 Bearer 凭证，通过 secrets 保存，不明文回显。填写后须绑定到当前地址。
+- **访问令牌**：仅 HTTP 需要，由用户自行生成的 Bearer 凭证，在对话框中按地址录入，通过宿主凭证组保存，不明文回显。
 - **包含项目设置**：默认开启。
 - **自动备份**：默认关闭。
 - **自动备份频率（分钟）**：整数，默认 60，范围 1–1440。
 
-绑定访问令牌、测试连接、上传、下载和强制覆盖都有设置页按钮和命令面板命令。`when` 和 `enumOptions` 要求 `engines.openidea = "^1.21"`。凭证不得写入同步快照、普通设置或错误日志。
+设置当前地址的访问令牌、测试连接、上传、下载和强制覆盖都有设置页按钮和命令面板命令。凭证组要求 `engines.openidea = "^1.26"`（OpenIDEA 0.1.63 起），这也覆盖 `when` 和 `enumOptions` 所需的 1.21。凭证不得写入同步快照、普通设置或错误日志。
 
 ## 认证能力边界
 
-OpenIDEA v0.1.61 的 secrets 只能在请求头或 UTF-8 请求体中原样替换 `{{secret:<name>}}`，插件不能读取凭证明文。
+OpenIDEA v0.1.63 的 secrets 只能在请求头或 UTF-8 请求体中原样替换 `{{secret:<name>}}`。插件可以写入和删除凭证，但不能读取已保存的明文。
 
 标准 Basic Auth 需要 `Base64(username:password)`；当前 SDK 和已检查的下一 nightly 均没有占位符 Base64 编码能力。因此当前版本不宣称支持 Basic Auth，不发送非标准认证头，也不把密码放进 URL 或普通设置。
 
-SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 管理，插件不接触私钥。插件读不到 secrets 明文，因此不支持 SSH 密码。当前 SDK 没有 TLS 客户端证书或请求签名能力，S3 SigV4 仍需等待宿主支持；FTP、SFTP 未实现。
+SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 管理，插件不接触私钥。插件读不到已保存的 secrets 明文，也没有安全的方式把密码交给 `ssh`，因此不支持 SSH 密码。当前 SDK 没有 TLS 客户端证书或请求签名能力，S3 SigV4 仍需等待宿主支持；FTP、SFTP 未实现。
 
 插件发布签名使用另一套 Ed25519 发布者密钥，与同步接口认证无关。自行分发不需要 OpenIDEA 账号；进入默认市场通过 GitHub 仓库和 PR 注册发布者。
 
@@ -85,8 +96,9 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 
 ## 依赖
 
-- `openidea-plugin`：固定为 `v0.1.61`，用于插件注册、命令、定时事件、宿主网络/TLS、secrets、storage，运行 `ssh`，以及项目和全局文件读写。
+- `openidea-plugin`：固定为 `v0.1.63`，用于插件注册、命令、定时事件、对话框、宿主网络/TLS、secrets、storage，运行 `ssh`，以及项目和全局文件读写。
 - `serde_json = "1"`：快照请求、响应和本地同步状态的 JSON 序列化。
+- `sha2 = "0.10"`：由规范化地址生成凭证条目名。
 - `toml_edit = "0.23"`：保留注释和格式的敏感 TOML 拆分与合并。
 - `url = "2"`：服务器地址解析和校验。
 
@@ -96,16 +108,17 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 
 已完成：
 
-- `cargo test --locked`：34 项测试通过，覆盖 URL、认证、令牌绑定、TOML、HTTP 与 SSH 协议、冲突、目标切换、自动备份和文件写回异常。
+- `cargo test --locked`：39 项测试通过，覆盖 URL、认证、按地址隔离的令牌、令牌录入、TOML、HTTP 与 SSH 协议、冲突、目标切换、自动备份和文件写回异常。
 - 用 Debian 12 容器里的真实 `sshd` 验证了测试连接、上传、再次上传、覆盖下载、版本冲突、数据截断和锁占用。
 - `cargo fmt --check` 与 `cargo clippy --locked --all-targets -- -D warnings` 通过。
 - `cargo build --locked --release --target wasm32-wasip2` 通过，产物为 `dist/plugin.wasm`。
-- 官方 v0.1.61 `openidea-plugin check` 通过，定时激活、命令、设置、secret 和权限声明均被识别。
+- 官方 v0.1.63 `openidea-plugin check` 通过，定时激活、命令、设置、对话框、凭证组和权限声明均被识别。
 - 独立临时服务器 API 已验证 Bearer、401、404、首次上传、后续上传、409 和下载；通过 SSH 本地转发再次验证真实 HTTP 访问。
-- 已在本机 OpenIDEA 安装并实际验证上传与下载：首次上传生成 revision 1，快照仅包含 `global/settings.toml`；下载返回 `GET 200`，本机文件哈希保持不变。
+- 已在本机 OpenIDEA 安装并实际验证上传与下载：首次上传生成 revision 1，快照仅包含 `global/settings.toml`；下载返回 `GET 200`，本机文件哈希保持不变。以上宿主安装验证针对此前版本。
 
 待后续环境验收：
 
+- 在兼容的 OpenIDEA 0.1.63+ 中，用模拟令牌实际打开录入对话框，确认宿主替换各地址凭证，并观察自动备份。本次未能在隔离宿主中完成这一步：本机已有 OpenIDEA 在运行，再次启动会接到现有实例；Computer Use 也未获得屏幕录制权限。
 - 在 OpenIDEA 中长期观察自动备份定时回调。
 - 使用可信域名证书的完整 TLS 连接；当前服务器测试使用 SSH 本地转发。
 - 远程明文 HTTP 的实际上传和下载。插件已接受这类地址；保存设置时宿主会单独授权，未授权的定时备份会被直接拒绝。
@@ -123,7 +136,7 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 - 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.2.1.oiplugin`，SHA-256 为 `ce332b1c5b5440a7fc484f3a8721ccdbdfef81da12a779736db0f29ed4aa7c7d`。
 - [GitHub Release v0.2.1](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.2.1) 已发布，远端安装包 SHA-256 与本地一致。v0.2.0 的 Release 说明已注明被 0.2.1 取代。
 - 官方注册脚本的 18 项测试和 PR 所有权校验已通过。下载、签名和索引生成检查由 PR 的官方 CI 执行。
-- 已更新 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，改为登记 0.2.1，不登记 0.2.0。更新后 PR 可合并，官方 `registry` 检查正在排队，审查状态仍为要求修改。
+- 已更新 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，改为登记 0.2.1，不登记 0.2.0。官方 `registry` 检查通过。维护者再次要求修改：共用的 `token` 被替换后，绑定记录仍指向原地址，可能把新令牌发给原服务器。维护者要求按规范化地址分开保存令牌。
 
 ### 0.2.0（2026-12-29）
 

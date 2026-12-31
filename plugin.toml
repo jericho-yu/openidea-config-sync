@@ -4,7 +4,7 @@ version = "0.2.1"
 description = "把 OpenIDEA 的用户设置上传到你自己的云端，并下载回这台电脑。"
 license = "MIT"
 categories = ["tools"]
-engines.openidea = "^1.21"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-schedule:60"]
 
@@ -58,8 +58,8 @@ title = "配置同步：测试连接"
 category = "配置同步"
 
 [[contributes.commands]]
-id = "bind-token"
-title = "配置同步：绑定访问令牌"
+id = "set-token"
+title = "配置同步：设置当前地址的访问令牌"
 category = "配置同步"
 
 [contributes.settings]
@@ -71,8 +71,8 @@ title = "配置同步"
 schema = "settings.schema.json"
 
 [[contributes.settings.pages.actions]]
-title = "绑定访问令牌到当前地址"
-command = "bind-token"
+title = "设置当前地址的访问令牌"
+command = "set-token"
 
 [[contributes.settings.pages.actions]]
 title = "测试连接"
@@ -90,7 +90,14 @@ command = "download"
 title = "用云端覆盖本地"
 command = "replace"
 
-[[contributes.secrets]]
-name = "token"
-label = "访问令牌（仅 HTTP，与服务器上的一致）"
-description = "由你自己设定的随机串，服务器和这里填同一串。填写后点「绑定访问令牌到当前地址」。改地址后要重新填写并绑定。以 Authorization: Bearer 发送，插件读不到令牌本身。使用 SSH 时留空。"
+[[contributes.dialogs]]
+id = "token-entry"
+title = "设置当前地址的访问令牌"
+web = "web/token.html"
+width = 520
+height = 400
+
+[[contributes.secretGroups]]
+name = "http-token"
+label = "各云端地址的访问令牌（仅 HTTP）"
+description = "每个云端地址单独保存一个令牌，条目名是该地址的 SHA-256 摘要。在「设置当前地址的访问令牌」里新增或更换，也可以在那里查看当前地址对应的条目名。保存后插件读不到令牌，由 OpenIDEA 以 Authorization: Bearer 发送。"
