@@ -115,10 +115,11 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 - 官方 v0.1.63 `openidea-plugin check` 通过，定时激活、命令、设置、对话框、凭证组和权限声明均被识别。
 - 独立临时服务器 API 已验证 Bearer、401、404、首次上传、后续上传、409 和下载；通过 SSH 本地转发再次验证真实 HTTP 访问。
 - 已在本机 OpenIDEA 安装并实际验证上传与下载：首次上传生成 revision 1，快照仅包含 `global/settings.toml`；下载返回 `GET 200`，本机文件哈希保持不变。以上宿主安装验证针对此前版本。
+- 已在隔离的 OpenIDEA 0.1.64 宿主中用模拟令牌验证自动备份：当前地址没有令牌时不发请求；地址 A 只发送 A 的令牌；改到地址 B 后只发送 B 的令牌。
 
 待后续环境验收：
 
-- 在兼容的 OpenIDEA 0.1.63+ 中，用模拟令牌实际打开录入对话框，确认宿主替换各地址凭证，并观察自动备份。本次未能在隔离宿主中完成这一步：本机已有 OpenIDEA 在运行，再次启动会接到现有实例；Computer Use 也未获得屏幕录制权限。
+- 在 OpenIDEA 中实际打开令牌录入对话框，确认保存、取消和地址展示。
 - 在 OpenIDEA 中长期观察自动备份定时回调。
 - 使用可信域名证书的完整 TLS 连接；当前服务器测试使用 SSH 本地转发。
 - 远程明文 HTTP 的实际上传和下载。插件已接受这类地址；保存设置时宿主会单独授权，未授权的定时备份会被直接拒绝。
@@ -128,6 +129,15 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 ## 发布进度
 
 市场 PR 合并后，新版本预计在一小时内进入 OpenIDEA 默认插件市场。
+
+### 0.2.2（2026-12-31）
+
+- HTTP 访问令牌按规范化云端地址分别保存在凭证组 `http-token` 中。当前地址没有令牌时，测试连接、上传、下载和自动备份都不发请求。发布提交为 `2631ba5`，标签为 `v0.2.2`。
+- 发布前 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（39 项）和官方 v0.1.63 `openidea-plugin check` 均通过。
+- 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.2.2.oiplugin`，SHA-256 为 `aa650ebe4725bfacfacce1d0f826a1cc69910aa5085d8d36a27efaf2ec2bca7a`。
+- [GitHub Release v0.2.2](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.2.2) 已发布，远端安装包 SHA-256 与本地一致。v0.2.1 的 Release 说明已注明被 0.2.2 取代。
+- 本分支注册脚本测试已通过。下载、签名和索引生成检查由 PR 的官方 CI 执行。
+- 已更新 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，改为登记 0.2.2，不登记 0.2.1。官方 `registry` 检查仍在排队。维护者此前要求按规范化地址分开保存令牌。
 
 ### 0.2.1（2026-12-30）
 
