@@ -108,7 +108,7 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 
 已完成：
 
-- `cargo test --locked`：39 项测试通过，覆盖 URL、认证、按地址隔离的令牌、令牌录入、TOML、HTTP 与 SSH 协议、冲突、目标切换、自动备份和文件写回异常。
+- `cargo test --locked`：41 项测试通过，覆盖 URL、认证、按地址隔离的令牌、令牌录入、TOML、HTTP 与 SSH 协议、冲突、目标切换、未绑定旧快照、关闭项目同步后的下载、自动备份和文件写回异常。
 - 用 Debian 12 容器里的真实 `sshd` 验证了测试连接、上传、再次上传、覆盖下载、版本冲突、数据截断和锁占用。
 - `cargo fmt --check` 与 `cargo clippy --locked --all-targets -- -D warnings` 通过。
 - `cargo build --locked --release --target wasm32-wasip2` 通过，产物为 `dist/plugin.wasm`。
@@ -130,6 +130,15 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 
 市场 PR 合并后，新版本预计在一小时内进入 OpenIDEA 默认插件市场。
 
+### 0.2.3（2026-12-31）
+
+- 没有绑定 `target` 的旧快照和版本号视为未知；关闭「包含项目设置」后，下载和强制覆盖不再写入或缓存项目设置。发布提交为 `9480b61`，标签为 `v0.2.3`。
+- 发布前 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（41 项）和官方 v0.1.63 `openidea-plugin check` 均通过。
+- 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.2.3.oiplugin`，SHA-256 为 `4abcc9453dcc528ac49f8d3b6e235d9e212ae20f26f45a837c0f271432fc4cf2`。
+- [GitHub Release v0.2.3](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.2.3) 已发布，远端安装包 SHA-256 与本地一致。v0.2.2 的 Release 说明已注明被 0.2.3 取代。
+- 本分支注册脚本测试已通过。下载、签名和索引生成检查由 PR 的官方 CI 执行。
+- 已更新 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，改为登记 0.2.3，不登记 0.2.2。维护者此前要求不要复用未绑定的旧项目快照，并在关闭项目同步后停止下载覆盖项目设置。
+
 ### 0.2.2（2026-12-31）
 
 - HTTP 访问令牌按规范化云端地址分别保存在凭证组 `http-token` 中。当前地址没有令牌时，测试连接、上传、下载和自动备份都不发请求。发布提交为 `2631ba5`，标签为 `v0.2.2`。
@@ -137,7 +146,7 @@ SSH 登录由系统 `ssh` 完成，密钥由用户的 SSH 配置和 `ssh-agent` 
 - 已使用发布者 `jericho-yu` 的 Ed25519 密钥完成签名，安装包为 `dist/jericho-yu.config-sync-0.2.2.oiplugin`，SHA-256 为 `aa650ebe4725bfacfacce1d0f826a1cc69910aa5085d8d36a27efaf2ec2bca7a`。
 - [GitHub Release v0.2.2](https://github.com/jericho-yu/openidea-config-sync/releases/tag/v0.2.2) 已发布，远端安装包 SHA-256 与本地一致。v0.2.1 的 Release 说明已注明被 0.2.2 取代。
 - 本分支注册脚本测试已通过。下载、签名和索引生成检查由 PR 的官方 CI 执行。
-- 已更新 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，改为登记 0.2.2，不登记 0.2.1。官方 `registry` 检查仍在排队。维护者此前要求按规范化地址分开保存令牌。
+- 已更新 [OpenIDEA 插件市场更新 PR #1220](https://github.com/l0ng-ai/openidea-plugins/pull/1220)，改为登记 0.2.2，不登记 0.2.1。维护者确认共用令牌问题已修好，但仍要求修改两处设置边界，因此 0.2.2 未进入市场，由 0.2.3 取代。
 
 ### 0.2.1（2026-12-30）
 
