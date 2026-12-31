@@ -213,6 +213,10 @@ fn restore_project_snapshot(
     remote: &Remote,
     files: &mut BTreeMap<String, String>,
 ) -> Result<(), Error> {
+    // Unbound or foreign snapshots must not be reused: they may belong to another server.
+    if !known(remote)? {
+        return Err("无法确认上次同步的项目设置，自动备份未上传。请打开项目后手动同步。".into());
+    }
     let Some(previous) = synced(remote)? else {
         if stored_revision(remote)? != 0 {
             return Err(
@@ -254,8 +258,13 @@ fn download(ctx: &Invocation, force: bool) -> Result<Option<String>, Error> {
     if !force && dirty(&config.remote, &local)? {
         return Err("本地设置有未上传的修改。先上传，或运行「配置同步：用云端覆盖本地」。".into());
     }
-    let Snapshot { revision, files } =
-        fetch(&config.remote)?.ok_or("云端还没有快照。请先上传。")?;
+    let Snapshot {
+        revision,
+        mut files,
+    } = fetch(&config.remote)?.ok_or("云端还没有快照。请先上传。")?;
+    if !config.include_project {
+        files.remove(PROJECT_KEY);
+    }
     apply(ctx, &local, &files)?;
     remember(&config.remote, revision, &files)?;
     clear_automatic_error();
@@ -405,12 +414,9 @@ fn dirty(remote: &Remote, local: &Local) -> Result<bool, Error> {
 
 /// Whether the stored revision and files describe this remote. After switching to another
 /// one they mean nothing, and using them would report a conflict that never clears.
+/// Snapshots saved before `target` existed are also unknown: they are not bound to a server.
 fn known(remote: &Remote) -> Result<bool, Error> {
-    Ok(match host::storage::get(TARGET_KEY)? {
-        Some(target) => target == remote.id(),
-        // Versions up to 0.1.1 stored no target and only spoke HTTP.
-        None => matches!(remote, Remote::Http(_)),
-    })
+    Ok(host::storage::get(TARGET_KEY)?.as_deref() == Some(remote.id().as_str()))
 }
 
 fn synced(remote: &Remote) -> Result<Option<String>, Error> {
@@ -672,6 +678,113 @@ mod tests {
     }
 
     #[test]
+    fn automatic_backup_does_not_reuse_unbound_legacy_project_snapshot() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = token_host();
+        let marker = "marker = \"from-a\"\n";
+        let legacy = BTreeMap::from([
+            (GLOBAL_KEY.to_string(), "fontSize = 14\n".to_string()),
+            (PROJECT_KEY.to_string(), marker.to_string()),
+        ]);
+        host::storage::set(REV_KEY, "7").unwrap();
+        host::storage::set(SYNCED_KEY, &canonical(&legacy)).unwrap();
+        store_token(&host, B, "token-b");
+        use_endpoint(&host, B);
+        host.set_project_root(None);
+        host.add_external_file(MAC, "fontSize = 18\n");
+        host.on_fetch(|request| {
+            let body: serde_json::Value =
+                serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+            let revision = body["revision"].as_u64().unwrap() + 1;
+            Ok(response(200, &format!(r#"{{"revision":{revision}}}"#)))
+        });
+
+        let mut plugin = ConfigSync::default();
+        plugin.handle_events(&[Event::Scheduled], &host.invocation());
+
+        assert!(host.requests().is_empty());
+        let notifications = host.notifications();
+        assert_eq!(notifications.len(), 1);
+        assert!(notifications[0].body.contains("手动同步"));
+        assert!(!notifications[0].body.contains("from-a"));
+        assert_eq!(host.storage().get(REV_KEY).map(String::as_str), Some("7"));
+        assert_eq!(host.storage().get(TARGET_KEY), None);
+
+        host.set_project_root(Some("/project"));
+        host.add_file(PROJECT_REL, "theme = \"dark\"\n");
+        plugin
+            .run_command("upload", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(host.requests().len(), 1);
+        let uploaded: serde_json::Value =
+            serde_json::from_slice(host.requests()[0].body.as_deref().unwrap()).unwrap();
+        assert_eq!(uploaded["revision"], 0);
+        assert_eq!(uploaded["files"][PROJECT_KEY], "theme = \"dark\"\n");
+        assert_ne!(uploaded["files"][PROJECT_KEY], marker);
+        assert_eq!(host.storage().get(TARGET_KEY).map(String::as_str), Some(B));
+
+        host.set_project_root(None);
+        host.add_external_file(MAC, "fontSize = 20\n");
+        plugin.handle_events(&[Event::Scheduled], &host.invocation());
+        assert_eq!(host.requests().len(), 2);
+        let backup: serde_json::Value =
+            serde_json::from_slice(host.requests()[1].body.as_deref().unwrap()).unwrap();
+        assert_eq!(backup["files"][PROJECT_KEY], "theme = \"dark\"\n");
+        assert_eq!(backup["files"][GLOBAL_KEY], "fontSize = 20\n");
+        assert!(!backup.to_string().contains("from-a"));
+    }
+
+    #[test]
+    fn download_skips_project_settings_when_project_sync_is_disabled() {
+        let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let host = automatic_host();
+        host.set_setting("includeProject", "false");
+        let local_project = "theme = \"local\"\ntoken = \"keep-me\"\n";
+        host.add_file(PROJECT_REL, local_project);
+        let baseline = BTreeMap::from([(GLOBAL_KEY.to_string(), "fontSize = 14\n".to_string())]);
+        host::storage::set(TARGET_KEY, "https://sync.example.com/config").unwrap();
+        host::storage::set(REV_KEY, "1").unwrap();
+        host::storage::set(SYNCED_KEY, &canonical(&baseline)).unwrap();
+        host.on_fetch(|_| {
+            Ok(response(
+                200,
+                r#"{"revision":2,"files":{"global/settings.toml":"fontSize = 18\n","project/settings.toml":"theme = \"remote\"\n"}}"#,
+            ))
+        });
+
+        let mut plugin = ConfigSync::default();
+        plugin
+            .run_command("download", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(
+            host.invocation()
+                .project()
+                .unwrap()
+                .read_file(PROJECT_REL)
+                .unwrap(),
+            local_project
+        );
+        assert_eq!(host::fs::read_file(MAC).unwrap(), "fontSize = 18\n");
+        let synced = host.storage().get(SYNCED_KEY).cloned().unwrap();
+        assert!(!synced.contains(PROJECT_KEY), "{synced}");
+        assert!(synced.contains("fontSize = 18"));
+
+        plugin
+            .run_command("replace", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(
+            host.invocation()
+                .project()
+                .unwrap()
+                .read_file(PROJECT_REL)
+                .unwrap(),
+            local_project
+        );
+        let synced = host.storage().get(SYNCED_KEY).cloned().unwrap();
+        assert!(!synced.contains(PROJECT_KEY), "{synced}");
+    }
+
+    #[test]
     fn automatic_backup_conflict_preserves_revision_and_deduplicates_notification() {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let host = automatic_host();
@@ -897,10 +1010,10 @@ mod tests {
     fn switching_the_remote_forgets_the_old_revision() {
         let _guard = HOST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let (host, _) = ssh_host();
-        // State left by 0.1.1, which only spoke HTTP and stored no target.
+        // State left by 0.1.1, which stored no target and is therefore unbound.
         host::storage::set(REV_KEY, "7").unwrap();
         let http = Remote::Http(HttpTarget::new("https://sync.example.com/config").unwrap());
-        assert_eq!(stored_revision(&http).unwrap(), 7);
+        assert_eq!(stored_revision(&http).unwrap(), 0);
         ConfigSync::default()
             .run_command("upload", &host.invocation(), None)
             .unwrap();

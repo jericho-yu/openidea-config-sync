@@ -38,7 +38,7 @@
     "includeProject": {
       "type": "boolean",
       "title": "包含项目设置",
-      "description": "同时同步当前项目的 .openidea/settings.toml。",
+      "description": "同时同步当前项目的 .openidea/settings.toml。关闭后下载也不会改写项目设置。",
       "default": true
     },
     "autoBackup": {
